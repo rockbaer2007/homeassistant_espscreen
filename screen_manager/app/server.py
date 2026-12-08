@@ -16,8 +16,13 @@ from datetime import date, datetime, timedelta, timezone
 import math
 from urllib.parse import urlsplit
 import automations
+import ha_entities
 import calendar_feed
+import chip_revision
 import todo_feed
+import energy_history
+import value_pace
+import alarm_screens
 import doorbell
 import durations
 import picture_legacy
@@ -31,10 +36,15 @@ import camera_source
 import live_stream
 import talk_bridge
 import calls
+import shops
+import sounds
+import board_steps
+import screen_files
 import screen_source
 import claude_skill
 import layoutbot
 import screen_video
+import debug_sensors
 import screen_hang
 import screen_labels
 import screen_saver
@@ -42,6 +52,10 @@ import saver_photos
 import feedback
 import reports
 import build_server
+import build_files
+import build_logs
+import build_memory
+import update_notice
 from build_queue import BuildQueue
 from firmware import Firmware
 import ha_pairing
@@ -60,6 +74,7 @@ import plugin_pictures
 import map_tiles
 import valetudo_map
 import tile_icons
+import drawn_text
 import home_facts
 import text_tile
 import template_service
@@ -70,17 +85,17 @@ import plugins
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
 from core import alarm_extras, lock_extras, ALERT_EVENT, board_of, BROADCAST_DISMISS, BROADCAST_EVENTS, BROADCAST_SHOW, BUILTIN, CAMERA_DOMAINS, entity_id, SETTINGS_BESIDE_BLOCK, TILE_EVENTS, TILE_RESULT_EVENT, layout_snapshot, match_screen, HEADER_MIN_FIRMWARE, NAME_TILE_SETTINGS, TRANSPORT_MIN_FIRMWARE, alert_action, alert_camera, alert_choice, alert_data, choice_service, ALERT_CHOICE_ACTION, ALERT_CHOICE_MIN_FIRMWARE, parse_firmware, alert_reference, alert_screen_choice, alert_screen_names, alert_service, alert_targets, backgrounds, builtin_name, controls_catalogue, device_prefixes, discover, discover_screens, encode, entity_slug, extras, media_cover, media_extras, forecast_kinds, header_items, inbox_prefix, message_action, min_firmware, name_clash, packets, revision, screen_items, state_message, validate_header, validate_layout, validate_settings
-from core import SECTIONS_FEATURE, ENERGY_TILE, MAP_TILE_MIN_FIRMWARE, WEATHER_WEEK, calibrate_entity, can_standby, dimmable, SETTING_ENTITIES, SETTING_RULES, STANDBY_KEYS, setting_action, setting_entities, setting_from_state, state_word
+from core import SECTIONS_FEATURE, ENERGY_TILE, MAP_TILE_MIN_FIRMWARE, WEATHER_WEEK, calibrate_entity, can_standby, dimmable, is_paper, PAPER_KEYS, SETTING_ENTITIES, SETTING_RULES, STANDBY_KEYS, setting_action, setting_entities, setting_from_state, state_word
 from core import BAR_CARDS_FEATURE, BOARD_KEYS, has_battery, has_module, is_key, drawn_controls, FAVORITE_KINDS, SCREENSAVER_MIN_FIRMWARE, short, plugin_tile
 from core import (FIRMWARE_MAX_BAR_ITEMS, FIRMWARE_MAX_PAGES, FIRMWARE_MAX_TILES, Grid, page_target, PAGE_TILE_REPEAT_MIN_FIRMWARE, ENTITY_REPEAT_MIN_FIRMWARE, ROTATION_MIN_FIRMWARE, SHAPES, firmware_features, grid_of, orientation_at,
-                  packed_slots, run_tile_event, screen_firmware, shape_of, turns_of, update_in_tessera, version_text)
+                  packed_slots, event_page_ids, run_tile_event, screen_firmware, shape_of, turns_of, update_in_tessera, version_text)
 import header_bar
 import history_card
 import i18n
 from i18n import REQUEST_LANGUAGE, TRANSLATIONS, Region, english, screen_t, shown, t
 from zoneinfo import ZoneInfo
 from layout_store import LayoutStore, Conflict
-from page_layout import (FORMAT as PAGE_FORMAT, LayoutError, compile_tiles, grid_of_record, screen_grid_of_record,
+from page_layout import (FORMAT as PAGE_FORMAT, LayoutError, compile_tiles, grid_of_record, page_list, screen_grid_of_record,
                          legacy_projection, legacy_edit, validate_document, bar_items, replace_tiles, CompiledLayouts, fingerprint,
                          flattened)
 from layout_migrations import migrate_legacy
@@ -98,11 +113,30 @@ def row_icon(eid, state, attrs, entry):
 
 LOG = logging.getLogger('screen_manager')
 
+def editor_bundle(static=Path(__file__).parent / 'static'):
+    """The editor's script this app serves, as its index.html names it (`index-<hash>.js`, a new name for every build
+    of the editor), or None without a built editor."""
+    try:
+        found = re.search(r'assets/(index-[A-Za-z0-9_-]+\.js)', (static / 'index.html').read_text())
+    except OSError:
+        return None
+    return found.group(1) if found else None
+
+
+EDITOR_BUNDLE = editor_bundle()
+
 REGISTRY_EVENTS = ('entity_registry_updated', 'device_registry_updated', 'area_registry_updated', 'floor_registry_updated')
 # Keepalive cadence. Firmware 0.2.33+ gets a small ping carrying the layout revision; every
 # layout message declares this number, so the firmware sizes its feed watchdog from it
 # (firmware 0.2.22+). Firmware before 0.2.33 still gets the whole layout every round.
 KEEPALIVE_SECONDS = 120
+# Home Assistant's first list of every state (ha_entities.py): a large home on a small machine needs well over the 15 s
+# of a command (GitHub #428). Whether Home Assistant still listens is asked with its own `ping` every PING_SECONDS; a
+# pong that does not come within PONG_SECONDS closes the link and run() makes it again (#399). A slow action (a
+# call_service is answered when the action is done) says nothing about that and never closes the link.
+ENTITIES_SECONDS = 180
+PING_SECONDS = 30
+PONG_SECONDS = 20
 # Safety net for screens that answer every ping: everything again once an hour.
 FULL_REPEAT_SECONDS = 3600
 # Sensor history is refreshed in a background task, never inside the sync loop.
@@ -168,10 +202,12 @@ def samples(events, begin, span):
     return out
 
 class Refused(ConnectionError):
-    """Home Assistant answered a command with an error; `detail` is its own message."""
-    def __init__(self, detail=''):
+    """Home Assistant answered a command with an error; `detail` is its own message and `code` its websocket code
+    (`unknown_error`: an exception the integration did not handle, such as a NotImplementedError)."""
+    def __init__(self, detail='', code=''):
         super().__init__('Home Assistant refused the command.')
         self.detail = detail
+        self.code = code
 
 
 def rounded(value):
@@ -180,6 +216,10 @@ def rounded(value):
     except (TypeError, ValueError):
         return None
     return round(value, 3) if math.isfinite(value) else None
+
+# Home Assistant on the Supervisor's own network, for what its proxy (/core/api) does not pass: a media source's files.
+SUPERVISOR_CORE_INFO = 'http://supervisor/core/info'
+SUPERVISOR_CORE_HOST = 'homeassistant'
 
 class HomeAssistant:
     registry_interval = 600
@@ -265,10 +305,14 @@ class HomeAssistant:
         # report of a ring (esphome.screen_doorbell, docs/DOORBELL.md), for Manager.doorbell_loop.
         self.doorbell_events = asyncio.Queue()
         self.call_events = asyncio.Queue()  # esphome.screen_call, for Manager.call_loop
+        self.alarm_refusals = {}  # panel -> why it did not do what was asked (alarm_screens.refusal)
         # ESPHome actions that can answer (`esphome.<node>_screen_message` of firmware 0.2.49+), from Home
         # Assistant's own list; refreshed when a device registers its actions again.
         self.responses = set()
         self.services_changed = asyncio.Event()
+        # The states follow Home Assistant's `subscribe_entities` (ha_entities.py, GitHub #315): the id of that
+        # subscription on this connection and the first list's arrival.
+        self.entities_sub, self.entities_ready = None, None
         # Every action Home Assistant describes (get_services), which the editor's choices per entity follow (app
         # 0.2.67); `services_rev` counts the refreshes. `targets` keeps Home Assistant's answer per entity, and
         # `target_lookup` stays None until it is known whether Home Assistant answers get_services_for_target (2025.12+).
@@ -294,6 +338,8 @@ class HomeAssistant:
         self.calendar_requests = asyncio.Queue()
         # What a screen asks of a to-do list (todo_feed.EVENT): {inbox, entity, i, a, n, t}, for Manager.todo_loop.
         self.todo_requests = asyncio.Queue()
+        # What a screen's energy history card asks for (energy_history.EVENT): a view of a period, for Manager.energy_loop.
+        self.energy_requests = asyncio.Queue()
         # A player's library (firmware 0.24.0+): a folder a screen opens and an item it plays, for Manager.media_loop.
         self.media_requests = asyncio.Queue()
         # A plugin's question to the app (docs/PLUGINS.md, tessera::send): answered by Plugins.answer.
@@ -317,24 +363,44 @@ class HomeAssistant:
         finally:
             self.pending.pop(key, None)
 
+    async def listen_for_answers(self):
+        """While connected: Home Assistant's `ping` every PING_SECONDS. A link that stays open but where Home Assistant
+        no longer answers (GitHub #399: a busy network for hours) is closed when the pong does not come, and run()
+        connects again. Ends when the pong is missed or the task is cancelled with the link."""
+        while True:
+            await asyncio.sleep(PING_SECONDS)
+            try:
+                await self.request('ping', wait=PONG_SECONDS)
+            except TimeoutError:
+                LOG.warning('Home Assistant answered no ping in %d s: connecting again', PONG_SECONDS)
+                if self.ws is not None and not self.ws.closed:
+                    await self.ws.close()
+                return
+
     async def read(self):
         async for msg in self.ws:
             if msg.type != WSMsgType.TEXT:
                 continue
             data = msg.json()
-            if data.get('type') == 'result':
+            if data.get('type') == 'pong':
+                future = self.pending.get(data.get('id'))
+                if future and not future.done():
+                    future.set_result(None)
+            elif data.get('type') == 'result':
                 future = self.pending.get(data.get('id'))
                 if future and not future.done():
                     if data.get('success'):
                         future.set_result(data.get('result'))
                     else:
                         error = data.get('error') if isinstance(data.get('error'), dict) else {}
-                        future.set_exception(Refused(str(error.get('message') or '')))
+                        future.set_exception(Refused(str(error.get('message') or ''), str(error.get('code') or '')))
             elif data.get('type') == 'event':
                 event = data.get('event', {})
                 body = event.get('data', {})
                 callback = self.template_subs.get(data.get('id'))
-                if callback is not None:
+                if self.entities_sub is not None and data.get('id') == self.entities_sub:
+                    self.take_entities(event)
+                elif callback is not None:
                     callback(event)
                 elif event.get('event_type') == 'esphome.screen_setting':
                     self.setting_events.append(body)
@@ -348,6 +414,9 @@ class HomeAssistant:
                 elif event.get('event_type') == calendar_feed.EVENT:
                     if self.calendar_requests.qsize() < 32:
                         self.calendar_requests.put_nowait(body)
+                elif event.get('event_type') == energy_history.EVENT:
+                    if self.energy_requests.qsize() < 32:
+                        self.energy_requests.put_nowait(body)
                 elif event.get('event_type') == todo_feed.EVENT:
                     if self.todo_requests.qsize() < 64:
                         self.todo_requests.put_nowait(body)
@@ -388,9 +457,53 @@ class HomeAssistant:
                     self.tile_events.put_nowait((event['event_type'], body))
                 elif event.get('event_type') in (*doorbell.EVENTS, doorbell.EVENT):
                     self.doorbell_events.put_nowait((event['event_type'], body))
+                elif event.get('event_type') == alarm_screens.REFUSED_EVENT:
+                    said = alarm_screens.refusal(body, self.states)
+                    if said:
+                        self.alarm_refusals[said[0]] = said[1]
+                        self.dirty.add(said[0])
+                        self.changed.set()
                 elif event.get('event_type') == CALL_EVENT:
                     self.call_events.put_nowait(body)
         raise ConnectionError('Home Assistant connection lost.')
+
+    async def follow_entities(self, reader=None):
+        """Every state of Home Assistant, kept up to date by `subscribe_entities` as its frontend does (ha_entities.py):
+        returns once the first list is in `self.states`. A Home Assistant without that command gets the old way, every
+        state in one message and each change whole."""
+        self.entities_ready = asyncio.get_running_loop().create_future()
+        # Registered before the request: the first list may come right behind the answer.
+        self.entities_sub = self.next_id + 1
+        try:
+            await self.request('subscribe_entities')
+        except Refused:
+            self.entities_sub = None
+            await self.request('subscribe_events', event_type='state_changed')
+            self.states = {s['entity_id']: s for s in await self.request('get_states', wait=ENTITIES_SECONDS)}
+            return
+        # A large home on a small machine takes a while to put its first list together (GitHub #428: 6,360 entities);
+        # a link that is lost meanwhile ends the wait at once.
+        waiting = [self.entities_ready] + ([reader] if reader is not None else [])
+        done, _ = await asyncio.wait(waiting, timeout=ENTITIES_SECONDS, return_when=asyncio.FIRST_COMPLETED)
+        if reader is not None and reader in done:
+            await reader
+        if not self.entities_ready.done():
+            raise TimeoutError('no list of states from Home Assistant')
+
+    def take_entities(self, update):
+        """One message of the entities subscription. The first of a connection is the whole list and replaces what the
+        app kept (run() then tells everyone at once); a later one says each entity it touched, as a state_changed did."""
+        if not self.entities_ready.done():
+            states = {}
+            ha_entities.apply(states, update)
+            self.states = states
+            self.entities_ready.set_result(True)
+            return
+        for eid in ha_entities.apply(self.states, update):
+            self.state_events.notify(eid)
+            if self.relevant is None or eid in self.relevant:
+                self.dirty.add(eid)
+                self.changed.set()
 
     async def subscribe_template(self, template, callback):
         """A render_template subscription (a template tile, template_service.py): `callback(event)` takes each result
@@ -661,25 +774,27 @@ class HomeAssistant:
     async def run(self):
         url = self.ws_url()
         while True:
-            reader, connected = None, None
+            reader, connected, prober = None, None, None
             try:
-                async with self.session.ws_connect(url, heartbeat=30, max_msg_size=16*1024*1024) as ws:
+                async with self.session.ws_connect(url, heartbeat=30, max_msg_size=0) as ws:
                     self.ws = ws
                     self.connection += 1
                     self.template_subs = {}
+                    self.entities_sub = None
                     await ws.receive_json(timeout=15)
                     await ws.send_json({'type': 'auth', 'access_token': self.token})
                     if (await ws.receive_json(timeout=15)).get('type') != 'auth_ok':
                         raise ConnectionError('Home Assistant authentication failed.')
                     reader = asyncio.create_task(self.read())
-                    await self.request('subscribe_events', event_type='state_changed')
                     await self.request('subscribe_events', event_type='esphome.screen_setting')
                     await self.request('subscribe_events', event_type='esphome.screen_history')
                     await self.request('subscribe_events', event_type='esphome.screen_camera')
                     await self.request('subscribe_events', event_type=CALL_EVENT)
+                    await self.request('subscribe_events', event_type=alarm_screens.REFUSED_EVENT)
                     await self.request('subscribe_events', event_type=light_effects.OPTIONS_EVENT)
                     await self.request('subscribe_events', event_type=calendar_feed.EVENT)
                     await self.request('subscribe_events', event_type=todo_feed.EVENT)
+                    await self.request('subscribe_events', event_type=energy_history.EVENT)
                     await self.request('subscribe_events', event_type=PLUGIN_EVENT)
                     await self.request('subscribe_events', event_type=media_library.BROWSE_EVENT)
                     await self.request('subscribe_events', event_type=media_library.PLAY_EVENT)
@@ -687,7 +802,7 @@ class HomeAssistant:
                     await self.request('subscribe_events', event_type='repairs_issue_registry_updated')
                     for event_type in (*REGISTRY_EVENTS, *BROADCAST_EVENTS, ALERT_EVENT, *TILE_EVENTS, *SERVICE_EVENTS, *doorbell.EVENTS, doorbell.EVENT):
                         await self.request('subscribe_events', event_type=event_type)
-                    self.states = {s['entity_id']: s for s in await self.request('get_states')}
+                    await self.follow_entities(reader)
                     await self.registries()
                     # The config first: its language decides the language of the words for states (app 0.2.90).
                     await self.request('subscribe_events', event_type='core_config_updated')
@@ -698,6 +813,7 @@ class HomeAssistant:
                     self.state_events.notify()
                     connected = time.monotonic()
                     LOG.info('Home Assistant connected')
+                    prober = asyncio.create_task(self.listen_for_answers())
                     # Refresh the registry when HA reports a change (debounced), with a slow
                     # fallback; a full fetch is about 1 MB of JSON and used to run every 30 s.
                     fetched = time.monotonic()
@@ -737,6 +853,8 @@ class HomeAssistant:
                     LOG.info('Home Assistant connection closed%s', self.describe_close(connected))
                 self.online = False
                 self.ws = None
+                if prober:
+                    prober.cancel()
                 if reader:
                     reader.cancel()
                     with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -872,9 +990,9 @@ class HomeAssistant:
         # (/media/local/..., /immich/...): the photo comes from Home Assistant itself, at the internal address it names,
         # by the signature resolve_media gave the path (`authSig`), with no token of the app's.
         if address.startswith('/') and self.base == 'http://supervisor/core/api' and not parsed.path.startswith('/api/'):
+            if 'authSig=' not in (parsed.query or ''):
+                raise ValueError('Home Assistant gave this photo no signature')
             direct = await self.internal_url()
-            if not direct or 'authSig=' not in (parsed.query or ''):
-                raise ValueError('no way to Home Assistant for this photo')
             url, headers = f'{direct}{address}', {}
             # A home on https with its own certificate: the request carries no secret (the signature is the photo's own,
             # from Home Assistant), so the certificate is not checked here, as a browser in the house would need telling to.
@@ -884,14 +1002,39 @@ class HomeAssistant:
 
     async def internal_url(self):
         """Home Assistant's own internal address (websocket network/url, its Network settings), without a trailing slash,
-        or '' when it has none; asked once."""
-        if getattr(self, '_internal_url', None) is None:
-            try:
-                urls = await self.request('network/url')
-                self._internal_url = str((urls or {}).get('internal') or '').rstrip('/')
-            except Exception:  # noqa: BLE001 - an older Home Assistant, or no rights: the proxy only
-                self._internal_url = ''
-        return self._internal_url
+        kept once Home Assistant names one. When it names none, or the question fails, Home Assistant's address on the
+        Supervisor's own network (core_address, GitHub #496), and the question is asked again the next time."""
+        if getattr(self, '_internal_url', None):
+            return self._internal_url
+        try:
+            urls = await self.request('network/url')
+            internal = str((urls or {}).get('internal') or '').rstrip('/')
+        except Exception:  # noqa: BLE001 - an older Home Assistant, or no rights: the Supervisor's address
+            internal = ''
+        if internal:
+            self._internal_url = internal
+            return internal
+        return await self.core_address()
+
+    async def core_address(self):
+        """Where an app reaches Home Assistant on the Supervisor's own network: the host `homeassistant`, on the port and
+        scheme the Supervisor names for it (/core/info, which needs no role), kept once it answered; port 8123 on http
+        while it does not."""
+        if getattr(self, '_core_address', None):
+            return self._core_address
+        try:
+            async with self.session.get(SUPERVISOR_CORE_INFO, headers={'Authorization': 'Bearer ' + self.token},
+                                        timeout=ClientTimeout(total=10)) as response:
+                response.raise_for_status()
+                data = (await response.json()).get('data') or {}
+            port = int(data.get('port') or 8123)
+            if not 0 < port < 65536:
+                raise ValueError('no port')
+            self._core_address = f"{'https' if data.get('ssl') is True else 'http'}://{SUPERVISOR_CORE_HOST}:{port}"
+            return self._core_address
+        except Exception as error:  # noqa: BLE001 - Home Assistant's default address, and the Supervisor asked again next time
+            LOG.info('Home Assistant\'s address from the Supervisor could not be read (%s); trying port 8123', type(error).__name__)
+            return f'http://{SUPERVISOR_CORE_HOST}:8123'
 
     async def browse_image(self, entity, picture):
         """A thumbnail of a player's library (app 0.4.42): Home Assistant's proxy for that player's library (Sonos, Music
@@ -1082,6 +1225,8 @@ class Manager:
         self.page_values = {}
         self.history_wake = asyncio.Event()
         self.forecasts = {}
+        # When each tile of today (energy_history.TILES) last had its hours worked out.
+        self.energy_tiles_at = {}
         # The template tiles' results from Home Assistant (docs/TEXT_TILE.md).
         self.templates = template_service.TemplateService(ha)
         # The to-do lists' items from Home Assistant (docs/TODO.md), and when each list last went to a screen.
@@ -1091,11 +1236,24 @@ class Manager:
         self.firmware = Firmware(os.environ.get("ESPHOME_CONFIG", "/homeassistant/esphome"), self.path.parent)
         # The app's one build line (docs/BUILDS.md): updates, plugin builds, New screen and Firmware & USB wait in it.
         self.build_queue = self.firmware.builds = BuildQueue(self)
+        # Every build's log kept on disk, also past a restart of the app (build_logs.py, docs/BUILDS.md "Kept logs").
+        self.build_logs = build_logs.BuildLogs(self.path.parent)
         # The build server builds go to first when it is on (build_server.py, docs/BUILDS.md "On a build server").
         self.build_server = self.firmware.server = build_server.BuildServer(self.path.parent, self.notify)
+        # What the builds leave in /data, and the clean-up the owner starts or turns on (build_files.py, docs/BUILDS.md).
+        self.build_files = build_files.BuildFiles(self.build_queue, self.path.parent, self.notify)
         # Plugins (docs/PLUGINS.md): which exist, which each screen runs, their files and their tiles' data.
         self.plugins = plugins.Plugins(self, self.path.parent, self.firmware.root)
+        # Updates said in Home Assistant: the firmware's and the plugins' (update_notice.py).
+        self.update_notice = update_notice.UpdateNotice(self)
         self.icons = screen_icons.ScreenIcons(self, self.path.parent)
+        # What the screens do when an alarm goes off (Events, Alarm; docs/ALARM_PANEL.md): set once per alarm.
+        self.alarm_screens = alarm_screens.AlarmScreens(self.path.parent)
+        # The files screens download from the camera port (docs/SCREEN_FILES.md), and the sounds among them (docs/SOUNDS.md).
+        self.files = screen_files.ScreenFiles(self.path.parent)
+        self.sounds = sounds.Sounds(self.path.parent, self.files)
+        # What people said of their screens' own steps (docs/BOARD_STEPS.md): later, or done where a screen cannot tell.
+        self.board_steps = board_steps.BoardSteps(self.path.parent)
         self.updates = Updater(self, self.path.parent / 'updates.json')
         # Does this screen work as you expect? One shared answer per board, with its own key (app 0.3.10).
         self.feedback = feedback.Feedback(self.path.parent / 'feedback.json')
@@ -1122,6 +1280,8 @@ class Manager:
         self.region = Region(self.path.parent / 'language.json', ha_language=lambda: getattr(self.ha, 'ha_language', None))
         self.ha.language_of = self.region.language
         self.firmware.language = self.region.language
+        # The chip revision a build of a profile is made for, when no cable says it (docs/CHIP_REVISIONS.md).
+        self.firmware.chip_of = self.chip_of_profile
         self.ha.on_config = self.language_changed
         self.ha.on_time_zone = self.time_zone_changed
         self._clock_resync = None
@@ -1129,12 +1289,17 @@ class Manager:
         self.skill_dir = claude_skill.skill_dir()
         # Video in Home Assistant (Settings): the tessera_video integration, installed only on request (screen_video.py).
         self.videos = screen_video.Videos(screen_video.target())
+        # A screen's measuring sensors, on in Home Assistant while its Debug mode is on (debug_sensors.py).
+        self.debug_sensors = debug_sensors.DebugSensors(self.path.parent / 'debug-sensors.json')
         self._registry_source, self._registry_index = None, {}
         self._items_source, self._items = None, []
         self._screens_key, self._screens = None, []
         self._verified_screens_key, self._verified_screens = None, {}
         self._watched_key, self._watched = None, set()
         self._seen_registry = None
+        # A tile drawn from sensors goes to its screen at most once every few seconds (value_pace.py, GitHub #539), and
+        # the timer that wakes the sync loop at the next beat.
+        self.value_pace, self._pace_wake = value_pace.ValuePace(), None
         # Inbox entity ids seen this run with their Home Assistant device, and old inbox ids that a screen
         # now reports under a new id (see follow_renamed_inboxes); the updater follows a screen through them.
         self._inbox_devices, self.aliases = {}, {}
@@ -1180,6 +1345,7 @@ class Manager:
                                                    platform_of=getattr(self.ha, 'platform_of', None))
         self.ha.widen = self.players.widened
         self.shelves, self.folders, self.browsable, self.browse_probes = {}, OrderedDict(), {}, {}
+        self.unbrowsable = set()  # players whose integration has no library (GitHub #505)
         self.grounds, self.ground_reads, self.started = OrderedDict(), {}, {}
         self.thumbnails = OrderedDict()
         # The covers a player at rest shows on its cover tile (rest_mosaic.py): its folder's covers (entity ->
@@ -1202,6 +1368,7 @@ class Manager:
         self.call_switches = {}        # the voice switch of each call that is up, by its key
         self.call_direct = {}          # {node: token} of each call whose media go straight between its screens, by its key
         self.call_relayed = set()      # keys of calls a screen could not reach the other for: through this app from then on
+        self.call_ready = {}           # the cameras kept running while a video call rings, by its key (call_prepare)
         screen_source.provider = self.call_rtsp
         self.store = LayoutStore(self.path, self.record_grid)
         # An app from before Language & region (app 0.2.90): its screens keep the 24 hours they show, until Home Assistant
@@ -1422,7 +1589,10 @@ class Manager:
         # Whether its tiles of the top bar count too (core.layout_cost): a screen that takes cards from its top bar; and its
         # pages' sections: a screen that draws them (any other is sent none).
         features = getattr(sender, 'features', None) or ()
-        return {**memory, 'live': live is not None, 'bar_cards': BAR_CARDS_FEATURE in features, 'sections': SECTIONS_FEATURE in features} if memory else None
+        # And the alarms it wakes for (alarm_screens): one it has on no tile comes as a tile without a cell, which costs as one.
+        alarms = self.alarm_screens.watched(inbox, self.ha.states) if BAR_CARDS_FEATURE in features else []
+        return {**memory, 'live': live is not None, 'bar_cards': BAR_CARDS_FEATURE in features, 'sections': SECTIONS_FEATURE in features,
+                **({'alarms': alarms} if alarms else {})} if memory else None
 
     def _discovered(self, inbox):
         """The screen as discovery sees it now, or None while it is not in Home Assistant's registry."""
@@ -1516,6 +1686,15 @@ class Manager:
             region['upright'] = self.wanted_way(inbox) == 'portrait'
         return region
 
+    def build_room(self):
+        """The memory a build here would have against what its heaviest file needs (build_memory.py), and whether the
+        build server takes the builds: `tight` when a build here may fail or slow Home Assistant down."""
+        free = build_memory.available_mb(getattr(self.firmware, 'MEMINFO', '/proc/meminfo'),
+                                         getattr(self.firmware, 'CGROUP', '/sys/fs/cgroup'))
+        server = bool(getattr(self, 'build_server', None) and self.build_server.wanted())
+        return {'free_mb': free, 'need_mb': build_memory.HEAVY_MB, 'server': server,
+                'tight': bool(free is not None and free < build_memory.HEAVY_MB and not server)}
+
     def preflight_update(self, inbox):
         return page_service.preflight_update(self, inbox=inbox)
 
@@ -1574,6 +1753,17 @@ class Manager:
             self._screens_key, self._screens = key, discover_screens(items, ha.states, ha.devices, ha.areas)
             self.follow_renamed_inboxes(items)
         return [dict(screen) for screen in self._screens]
+
+    def chip_of_profile(self, file):
+        """What this app knows of the chip of the screen a profile builds, without a cable (chip_revision.known): the
+        screen's own "Screen chip" sensor, else its Override YAML. None when neither says."""
+        profiles = self.firmware.profile_names()
+        screen = next((s for s in self.screens() if self.updates.resolve(s, profiles)[0] == file), None)
+        try:
+            override = self.firmware.override(file).get('content')
+        except (OSError, ValueError):
+            override = None
+        return chip_revision.known(screen, override)
 
     def screen(self, inbox):
         screens = self.screens()
@@ -1707,8 +1897,11 @@ class Manager:
     async def pair_screens(self):
         """One look of pairing_loop: the screens this app made (their profiles with the key New screen wrote), against
         what Home Assistant has and has found."""
-        ours = {meta['node']: {'api_key': meta['api_key'], 'friendly': meta.get('friendly') or meta['node']}
-                for meta in self.firmware.profile_names().values()
+        # `installed`: its firmware went on in this run of the app (by the app or from the browser), which is when a
+        # look for it is worth the most.
+        installed = getattr(self.firmware, 'installed', set())
+        ours = {meta['node']: {'api_key': meta['api_key'], 'friendly': meta.get('friendly') or meta['node'], 'installed': file in installed}
+                for file, meta in self.firmware.profile_names().items()
                 if meta.get('screen') and meta.get('node') and ha_pairing.usable_key(meta.get('api_key'))}
         await self.pairing.run(self.ha, ours, self.screens())
 
@@ -1731,6 +1924,19 @@ class Manager:
                 LOG.debug('Video in Home Assistant waits (%s)', type(error).__name__)
             except Exception:   # a slip in one round never ends the app
                 LOG.exception('Video in Home Assistant failed this round')
+
+    async def debug_sensor_loop(self):
+        """A screen's measuring sensors follow its Debug mode in Home Assistant (debug_sensors.py)."""
+        while True:
+            await asyncio.sleep(debug_sensors.INTERVAL)
+            if not self.ha.online or not self.ha.registry:
+                continue
+            try:
+                await self.debug_sensors.run(self.ha, {s['device_id'] for s in self.screens() if s.get('device_id')})
+            except (ClientError, ConnectionError, TimeoutError, OSError, ValueError, Refused) as error:
+                LOG.debug('The sensors of Debug mode wait (%s)', type(error).__name__)
+            except Exception:   # a slip in one round never ends the app
+                LOG.exception('The sensors of Debug mode failed this round')
 
     async def pairing_loop(self):
         """Adds the screens this app made to Home Assistant as soon as it finds them on the network, and lets them
@@ -1790,7 +1996,10 @@ class Manager:
         first = next((d for d in devices if d.get('id') == (screen or {}).get('device_id')), devices[0])
         name = (screen or {}).get('name') or first.get('name_by_user') or first.get('name') or wanted
         entries = sorted({e for d in devices for e in d.get('config_entries') or [] if isinstance(e, str)})
-        return {'known': True, 'mac': wanted, 'name': name, 'node': (screen or {}).get('node'),
+        # The profile this app builds that screen from, so New screen installs it again itself, on the port it holds
+        # (app after 0.4.101); None for a screen built elsewhere, which Firmware & USB cannot build either.
+        file = self.updates.resolve(screen, self.firmware.profile_names())[0] if screen else None
+        return {'known': True, 'mac': wanted, 'name': name, 'node': (screen or {}).get('node'), 'file': file,
                 'screen': (screen or {}).get('id'), 'device_id': first.get('id'), 'device_ids': sorted(ids),
                 'entries': entries}
 
@@ -1864,6 +2073,8 @@ class Manager:
         self.forget_inbox(inbox)
         self.plugins.forget_screen(inbox)
         self.icons.forget_screen(inbox)
+        self.sounds.forget_screen(inbox)
+        self.board_steps.forget_screen(inbox)
         self.labels.forget(screen.get('device_id'))
         self.hangs.forget(screen.get('device_id'))
         self.savers.forget(screen.get('device_id'))
@@ -2003,12 +2214,15 @@ class Manager:
         # A screen that cannot go dark (app 0.2.106) has no standby and no night: those settings are not there, on
         # the screen, in Home Assistant or here, and the editor drops a group that has no rows left.
         dark = can_standby(screen)
+        # A glass of ink (docs/PAPER.md) has no light: no brightness and no night, here as on the screen.
+        inked = is_paper(screen)
         # Whether this screen's panel is one you calibrate (app 0.2.117): it has the button the screen's own settings
         # page has the row for, and pressing it starts the same wizard. Home Assistant says so, so a board that gets
         # the wizard later needs nothing here.
         calibrate = bool(self.calibrate_button(screen))
         keys = [key for key in SETTING_RULES if key != 'show_clock' and (key != 'rotation' or turns)
-                and (dims or key != 'brightness') and (dark or key not in STANDBY_KEYS)]
+                and (dims or key != 'brightness') and (dark or key not in STANDBY_KEYS)
+                and (not inked or key not in PAPER_KEYS)]
         entities = self.setting_entities(screen)
         if entities is None:
             try:
@@ -2197,7 +2411,8 @@ class Manager:
         tile = tiles[index]
         tz = getattr(self.ha, 'time_zone', None) or timezone.utc
         fetched = await self.calendar_events(tile)
-        found = calendar_feed.detail(tile, fetched, tz, day, cal, start, end)
+        with self.drawing(inbox, screen):
+            found = calendar_feed.detail(tile, fetched, tz, day, cal, start, end)
         action = self.transport(inbox, screen)
         if not action:
             return
@@ -2341,9 +2556,13 @@ class Manager:
 
     def player_browsable(self, entity, widest):
         """Whether a player's library opens. A player that says BROWSE_MEDIA does; Spotify at rest says nothing but
-        answers the action all the same, so a player that does not say it is asked once (and again a while after a no)."""
+        answers the action all the same, so a player that does not say it is asked once (and again a while after a no).
+        A player whose integration has no library at all (Home Assistant answers `unknown_error`: its NotImplementedError,
+        which it logs as an error each time) is not asked again while the app runs (GitHub #505)."""
         if widest & media_library.BROWSE_MEDIA:
             return True
+        if entity in self.unbrowsable:
+            return False
         known = self.browsable.get(entity)
         if known and (known[1] or time.monotonic() - known[0] < media_library.BROWSABLE_SECONDS):
             return known[1]
@@ -2359,6 +2578,8 @@ class Manager:
             self.folders[(entity, None)] = (time.monotonic(), folder)
         except Exception as error:
             LOG.info('The library of %s does not open (%s)', entity, type(error).__name__)
+            if isinstance(error, Refused) and error.code == 'unknown_error':
+                self.unbrowsable.add(entity)
         finally:
             self.browse_probes.pop(entity, None)
         self.browsable[entity] = (time.monotonic(), found)
@@ -2498,6 +2719,7 @@ class Manager:
         while len(self.folders) > 32:
             self.folders.popitem(last=False)
         self.browsable[entity] = (time.monotonic(), True)
+        self.unbrowsable.discard(entity)
         return folder
 
     async def spotify_route(self, entity, top=None):
@@ -2679,6 +2901,145 @@ class Manager:
                                              (picture_question.Place(0, 0, *box, fit='shrink'),), formats=('bmp24',))
         found = await self.pictures.picture('', None, question)
         return (found.etag, found.body) if found is not None and found.state == 'ok' else None
+
+    async def energy_loop(self):
+        """Answer what a screen's energy history card asks for (docs/ENERGY_HISTORY.md), a few at a time."""
+        limit = asyncio.Semaphore(3)
+
+        async def answer(request):
+            async with limit:
+                try:
+                    await self.answer_energy(request)
+                except (ClientError, ConnectionError, TimeoutError, OSError, ValueError, Refused) as error:
+                    # Nothing is sent: the card says it has no data and asks again when it is opened again.
+                    LOG.info('No energy history (%s)', type(error).__name__)
+                except Exception as error:
+                    LOG.warning('Energy history was not sent (%s)', type(error).__name__)
+        while True:
+            request = await self.ha.energy_requests.get()
+            asyncio.ensure_future(answer(request))
+
+    def energy_shown(self, inbox):
+        """What a screen may ask the energy history of: a screen that has an energy card or an energy tile on its
+        layout may ask for the house, its sources and every device of the Energy settings; any other screen only for
+        the devices whose sensor is a tile of its own."""
+        layout = self.layouts.get(inbox) or {}
+        entities = {tile.get('entity') for tile in layout.get('tiles') or []}
+        house = bool(entities & ({ENERGY_TILE} | set(energy_history.TILES)))
+        prefs = self.energy_prefs()
+        devices = {d.get('stat_consumption') for d in prefs.get('device_consumption') or []
+                   if house or entities & {d.get('stat_consumption'), d.get('stat_rate')}}
+        return house, devices - {None}
+
+    async def answer_energy(self, request):
+        """One screen's question: a screen with the module that says it can draw the answer, a view its layout
+        allows, one fetch of the period's statistics shared by every screen and view that asks for it soon after."""
+        if not isinstance(request, dict):
+            return
+        inbox = self.aliases.get(request.get('inbox'), request.get('inbox'))
+        asked = energy_history.request(request)
+        screen = self.screen(inbox) if isinstance(inbox, str) else None
+        sender = self.page_senders.get(inbox)
+        if not asked or not screen or not screen.get('online'):
+            return
+        if energy_history.FEATURE not in (getattr(sender, 'features', None) or ()):
+            return
+        if hasattr(self.ha, 'request'):
+            await self.load_energy_prefs()
+        house, devices = self.energy_shown(inbox)
+        prefs = self.energy_prefs()
+        # The live energy card's circles carry a device's power sensor: its energy statistic is what the app sums.
+        stat = energy_history.device_for(prefs, asked['id']) or asked['id'] if asked['id'] else ''
+        if asked['view'] in ('usage', 'solar', 'storage') or (asked['view'] == 'devices' and not asked['id']):
+            if not house:
+                return
+        elif stat not in devices:
+            return
+        action = self.transport(inbox, screen)
+        if not action:
+            return
+        src = energy_history.sources(prefs)
+        tz = getattr(self.ha, 'time_zone', None) or timezone.utc
+        w = energy_history.window(asked['span'], asked['back'], energy_history.now_utc(), tz)
+        data = await self.energy_data(src, w)
+        fc = None
+        if asked['view'] == 'solar' and w.now_index >= 0:
+            try:
+                fc = await self.cached(self.forecasts, ('energy', 'solar_forecast'), 900,
+                                       lambda: self.ha.request('energy/solar_forecast'))
+                fc = energy_history.forecast_buckets(fc, src.forecasts, w) if fc else None
+            except Exception:  # a forecast is a nicety: the bars go out without it
+                fc = None
+        charge = now = None
+        if asked['view'] == 'storage':
+            # The batteries' charge per bucket (the recorder's mean of stat_soc) and of the moment (their sensors).
+            charge = await self.energy_charge(src, w)
+            now = energy_history.charge_now(src, self.ha.states, power_w=energy_flow.power_w)
+            now['at'] = energy_history.now_utc().timestamp()
+        glyph = lambda icon: tile_icons.GLYPHS.get(icon[4:]) if isinstance(icon, str) and icon.startswith('mdi:') else None
+        message = energy_history.message(asked['view'], w, src, data, glyph=glyph,
+                                         icons=await self.energy_names(src),
+                                         device=stat if asked['view'] == 'device' else '',
+                                         group=stat if asked['view'] == 'devices' else '',
+                                         page=asked['page'], per=asked['per'], fc=fc, charge=charge, now=now)
+        # The answer names what was asked, so the card that asked by a power sensor knows it as its own.
+        if asked['id']:
+            message['id'] = asked['id']
+        await self.send_auxiliary(inbox, message, action, request)
+
+    async def energy_names(self, src):
+        """The devices' labels as Home Assistant's energy cards write them (energy_history.names), with the recorder's
+        names for a statistic no sensor stands behind, asked once an hour."""
+        devices = {item.get('id'): item for item in getattr(self.ha, 'devices', None) or () if isinstance(item, dict)}
+        metadata = {}
+        missing = energy_history.unnamed_statistics(src, self.ha.states)
+        if missing:
+            found = await self.cached(self.forecasts, ('energy', 'metadata', tuple(missing)), 3600,
+                                      lambda: self.ha.request('recorder/get_statistics_metadata', statistic_ids=missing))
+            metadata = {item.get('statistic_id'): item for item in found or [] if isinstance(item, dict)}
+        return energy_history.names(src, self.ha.states, self.registry_index(), devices, metadata)
+
+    def power_labels(self):
+        """The energy card's devices by power sensor, named as Home Assistant's live view names them
+        (computeEnergyDeviceLabels for stat_rate, energy_history.labels)."""
+        devices = {item.get('id'): item for item in getattr(self.ha, 'devices', None) or () if isinstance(item, dict)}
+        rates = [(d.get('stat_rate'), d.get('name')) for d in self.energy_prefs().get('device_consumption') or []
+                 if isinstance(d, dict) and d.get('stat_rate')]
+        return energy_history.labels(rates, self.ha.states, self.registry_index(), devices)
+
+    async def energy_data(self, src, w):
+        """The changes of every statistic of the Energy settings in a period, from a short cache: the period that
+        holds now is fetched again after two minutes, an older one after half an hour."""
+        ids = src.ids()
+        key = ('energy', w.span, w.starts[0], tuple(ids))
+        ttl = energy_history.CACHE_SECONDS[w.now_index >= 0]
+        cached = self.card_histories.get(key)
+        if cached and time.monotonic() - cached[0] < ttl:
+            return cached[1]
+        fetch = self.card_history_fetches.get(key)
+        if fetch is None:
+            fetch = asyncio.ensure_future(energy_history.fetch(self.ha, ids, w))
+            self.card_history_fetches[key] = fetch
+            fetch.add_done_callback(lambda _: self.card_history_fetches.pop(key, None))
+        data = await asyncio.shield(fetch)
+        self.card_histories[key] = (time.monotonic(), data)
+        return data
+
+    async def energy_charge(self, src, w):
+        """The batteries' charge per bucket of a period (energy_history.fetch_charge), kept as the energy is."""
+        ids = tuple(b.soc for b in src.batteries if b.soc)
+        if not ids or w.span == 'year':
+            return {}
+        key = ('energy-charge', w.span, w.starts[0], ids)
+        cached = self.card_histories.get(key)
+        if cached and time.monotonic() - cached[0] < energy_history.CACHE_SECONDS[w.now_index >= 0]:
+            return cached[1]
+        try:
+            data = await energy_history.fetch_charge(self.ha, src, w)
+        except Exception:  # noqa: BLE001 - the bars go out without the line
+            data = {}
+        self.card_histories[key] = (time.monotonic(), data)
+        return data
 
     async def card_history_loop(self):
         """Answer the history a screen asks for when a card opens, a few at a time."""
@@ -2903,14 +3264,17 @@ class Manager:
         if needed and not ((self.firmware_version(inbox, screen) or (0,0,0)) >= needed):
             return '.'.join(str(part) for part in needed)
         # A template tile: a screen whose hello names text_card (module text_card, a full-tier build) draws it.
+        # Judged by what the screen said in its last hello, also while it is away (GitHub #452: an offline screen's features
+        # were an empty set, so every template, to-do and call tile asked for a firmware the screen had long had).
         sender = self.page_senders.get(inbox)
-        if sender is not None and getattr(sender, 'features', None) is not None and text_tile.unsupported(layout.get('tiles', []), sender.features):
+        features = sender.known_features() if sender is not None and hasattr(sender, 'known_features') else getattr(sender, 'features', None)
+        if features is not None and text_tile.unsupported(layout.get('tiles', []), features):
             return text_tile.FIRMWARE
         # A to-do tile: a screen whose hello names todo_card (module todo, a full-tier build) draws it.
-        if sender is not None and getattr(sender, 'features', None) is not None and todo_feed.unsupported(layout.get('tiles', []), sender.features):
+        if features is not None and todo_feed.unsupported(layout.get('tiles', []), features):
             return todo_feed.FIRMWARE
         # The Call tile: a screen whose hello names call (module call, a P4 with a microphone and a speaker) draws it.
-        if sender is not None and calls.unsupported(layout.get('tiles', []), getattr(sender, 'features', None)):
+        if calls.unsupported(layout.get('tiles', []), features):
             return calls.FIRMWARE
         return None
 
@@ -3107,6 +3471,9 @@ class Manager:
                       'stage': view.get('stage') if view['state'] == 'running' else None}
             if build.by == 'update':
                 record['phase'] = build.phase if view['state'] == 'running' else None
+            elif build.phase and view['state'] == 'running':
+                # A plugin build waiting for the screen to say it runs what was built (Plugins._verify).
+                record['phase'] = build.phase
             if build.plugins['add'] or build.by == 'plugins':
                 record['plugins'] = list(build.plugins['add'])
             if view['state'] == 'queued':
@@ -3144,7 +3511,9 @@ class Manager:
         # The speakers a player's menu lists change with what this app started and the libraries it read.
         media = (tuple(sorted(self.outputs.items())), tuple(sorted(e for e, known in self.accounts.items() if known[1])))
         savers = tuple(sorted(e for choice in self.savers.choices.values() for e in screen_saver.entities(choice, self.ha.states)))
-        key = (id(getattr(self.ha, 'registry', [])), id(self.layouts), groups, media, savers, id(self.energy_prefs()))
+        # Every alarm panel: a screen may wake for one it has on no tile (alarm_screens).
+        alarms = tuple(self.alarm_screens.panels(self.ha.states))
+        key = (id(getattr(self.ha, 'registry', [])), id(self.layouts), groups, media, savers, id(self.energy_prefs()), alarms)
         if key != self._watched_key:
             watched = {tile['entity'] for layout in self.layouts.values() for tile in layout['tiles']}
             watched |= {item['entity'] for record in self.store.records().values() if record['format'] == PAGE_FORMAT
@@ -3153,8 +3522,21 @@ class Manager:
             watched |= {eid for inbox, layout in self.layouts.items() for tile in layout['tiles'] for eid in self.related_entities(tile, inbox)}
             watched |= {eid for device in self.setting_index().values() for eid in device.values()}
             watched |= set(savers)
+            watched |= set(alarms)
             self._watched_key, self._watched = key, watched
         return set(self._watched)
+
+    async def load_energy_prefs(self):
+        """Home Assistant's Energy settings, read again after ENERGY_PREFS_SECONDS (energy/get_prefs)."""
+        async def prefs():
+            try:
+                return await self.ha.request('energy/get_prefs')
+            except Refused:
+                return {}  # no Energy settings yet: the card says where to add them
+        await self.cached(self.forecasts, 'energy/get_prefs', ENERGY_PREFS_SECONDS, prefs)
+        # Home Assistant away is no answer: asked again with the next message rather than in five minutes.
+        if not isinstance(self.forecasts['energy/get_prefs'][1], dict):
+            self.forecasts.pop('energy/get_prefs', None)
 
     def energy_prefs(self):
         """Home Assistant's Energy settings as last read (energy/get_prefs), {} before the first answer."""
@@ -3168,6 +3550,33 @@ class Manager:
             except Exception: value=[]
             entry=(time.monotonic(),value);store[key]=entry
         return entry[1]
+
+    async def energy_today(self, entity):
+        """Today's hours of the house's use (screen.energy_today) or its solar (screen.solar_today), as the energy
+        history's day of today; an empty day where Home Assistant does not answer."""
+        self.energy_tiles_at[entity] = time.monotonic()
+        view = 'solar' if entity == 'screen.solar_today' else 'usage'
+        if hasattr(self.ha, 'request'):
+            await self.load_energy_prefs()
+        src = energy_history.sources(self.energy_prefs())
+        tz = getattr(self.ha, 'time_zone', None) or timezone.utc
+        w = energy_history.window('day', 0, energy_history.now_utc(), tz)
+        try:
+            data = await self.energy_data(src, w) if hasattr(self.ha, 'request') else {}
+        except (ClientError, ConnectionError, TimeoutError, OSError, ValueError, Refused):
+            data = {}
+        fc = None
+        if view == 'solar' and src.forecasts and hasattr(self.ha, 'request'):
+            try:
+                raw = await self.cached(self.forecasts, ('energy', 'solar_forecast'), 900, lambda: self.ha.request('energy/solar_forecast'))
+                fc = energy_history.forecast_buckets(raw, src.forecasts, w) if raw else None
+            except Exception:  # a forecast is a nicety
+                fc = None
+        return energy_history.tile(energy_history.message(view, w, src, data, fc=fc))
+
+    def energy_due(self, tile):
+        """A tile of today is sent again with fresh hours every few minutes."""
+        return time.monotonic() - self.energy_tiles_at.get(tile['entity'], 0.0) > energy_history.TILE_SECONDS
 
     def calendar_due(self, tile):
         """A calendar card's events are a few minutes old: it is sent again with fresh ones."""
@@ -3238,10 +3647,12 @@ class Manager:
             block = text_tile.block('')
         return state_message(index, tile, self.ha.states, {'md': block} if block else None)
 
-    async def tile_message(self, index, tile, lamps=False, features=None, inbox=None):
+    async def tile_message(self, index, tile, lamps=False, features=None, inbox=None, vacuum_card_drawn=False):
         """The state message of one tile: state, options, extras, and the history the background task holds. `lamps`:
         the screen takes a light group's lamps (its hello said `group_lamps`, firmware 0.3.9+). `features`: the other
-        flags its hello said (page_delivery), None where the screen's hello is not known. `inbox`: the screen it goes to."""
+        flags its hello said (page_delivery), None where the screen's hello is not known. `inbox`: the screen it goes to.
+        `vacuum_card_drawn`: the editor's firmware preview, which is built with the vacuum card's module
+        (components/smart_display/modules.py) and so draws a vacuum's larger tile and card without saying a hello."""
         # A plugin's tile (docs/PLUGINS.md): no entity behind it; its options and the data of its fetch, from the plugin of
         # that id this screen runs.
         if plugin_tile(tile['entity']):
@@ -3277,27 +3688,27 @@ class Manager:
             tile={**tile,'name':options['play'].get('title') or ''}
         # A light's effects page (app 0.2.83) names the device's selects and numbers as Home Assistant does, with its icons.
         light=tile['entity'].startswith('light.')
-        if tile['entity'] == ENERGY_TILE and hasattr(self.ha, 'request'):
-            async def prefs():
-                try:
-                    return await self.ha.request('energy/get_prefs')
-                except Refused:
-                    return {}  # no Energy settings yet: the card says where to add them
-            await self.cached(self.forecasts, 'energy/get_prefs', ENERGY_PREFS_SECONDS, prefs)
-            # Home Assistant away is no answer: asked again with the next message rather than in five minutes.
-            if not isinstance(self.forecasts['energy/get_prefs'][1], dict):
-                self.forecasts.pop('energy/get_prefs', None)
+        # A device of the Energy settings opens its energy history where the screen draws it (module energy_history).
+        energy_device = (features is not None and energy_history.FEATURE in features and tile['entity'].startswith('sensor.'))
+        if (tile['entity'] == ENERGY_TILE or energy_device) and hasattr(self.ha, 'request'):
+            await self.load_energy_prefs()
         # A screen that draws the weather card's week (its hello says weather_week) takes seven days and 48 hours.
         week=features is not None and WEATHER_WEEK in features
         extra=extras(tile,states,forecast,getattr(self.ha,'time_zone',None),hourly,device=device,energy=self.energy_prefs() if tile['entity'] == ENERGY_TILE else None,
                      home_name=getattr(self.ha,'location_name','') if tile['entity'] == ENERGY_TILE else '',
+                     energy_labels=self.power_labels() if tile['entity'] == ENERGY_TILE else None,
                      entries=self.registry_index() if light or (tile.get('options') or {}).get('display') == 'map' else None,words=getattr(self.ha,'state_words',None) if light else None,
                      icon_of=row_icon if light else None,device_name=self.device_name_of(tile['entity']) if light else None,week=week)
+        if energy_device and energy_history.device_for(self.energy_prefs(), tile['entity']):
+            extra = {**(extra or {}), 'eh': 1}
+        # Used today and Solar today (module energy_history): today's hours, to a screen that draws them.
+        if tile['entity'] in energy_history.TILES and features is not None and energy_history.FEATURE in features:
+            extra = {**(extra or {}), 'et': await self.energy_today(tile['entity'])}
         if tile['entity'].startswith('vacuum.'):
             ha_catalogue.chip_words(extra,tile['entity'],self.ha.states,device,getattr(self.ha,'state_words',None))
             # The card of the module (vacuum_card.py): its map, its rooms, its routines and why it stopped, to a screen
             # that draws them (its hello says vacuum_card).
-            if features is not None and vacuum_card.FEATURE in features:
+            if vacuum_card_drawn or (features is not None and vacuum_card.FEATURE in features):
                 card=self.vacuum_block(tile['entity'],device)
                 if card:
                     extra={**(extra or {}),'vc':card}
@@ -3376,6 +3787,9 @@ class Manager:
         if tile['entity'].startswith('alarm_control_panel.'):
             for key,value in alarm_extras(state,entry).items():
                 message.setdefault('x',{})[key]=value
+            said=getattr(self.ha,'alarm_refusals',{}).get(tile['entity'])
+            if said and time.time()<said['until']:
+                message.setdefault('x',{})['af']=said['af']
         if tile['entity'].startswith('lock.'):
             for key,value in lock_extras(entry).items():
                 message.setdefault('x',{})[key]=value
@@ -3441,8 +3855,15 @@ class Manager:
         return await page_service.sync_pages(self, inbox=inbox, record=record, screen=screen, dirty=dirty, force=force, context=context)
 
     async def sync_one(self, inbox, layout, force=False, screen=None, dirty=None):
-        with tile_icons.carrying(self.icons.on_screen(inbox)):
+        with self.drawing(inbox, screen):
             return await self._sync_screen(inbox, layout, force, screen, dirty)
+
+    def drawing(self, inbox, screen=None):
+        """`with self.drawing(inbox):` what is written inside is for this screen: the icons of its own it carries beside
+        the fixed set, and whether its firmware draws an icon that stands in a text (core.draws_text_icons: its hello or
+        its Screen features), so an emoji in a name or a title is that icon there and is left out elsewhere."""
+        said = getattr(self.page_senders.get(inbox), 'features', None) or ()
+        return drawn_text.drawing(self.icons.on_screen(inbox), core.draws_text_icons(screen or self.screen(inbox) or {}, said))
 
     async def _sync_screen(self, inbox, layout, force=False, screen=None, dirty=None):
         """Send the screen what it lacks; True when something went out.
@@ -3523,6 +3944,11 @@ class Manager:
                 reuse = False
             if reuse and tile['entity'].startswith('todo.') and self.todo_due(tile):
                 reuse = False
+            if reuse and tile['entity'] in energy_history.TILES and self.energy_due(tile):
+                reuse = False
+            # Drawn anew only because sensors changed: it waits for its beat (value_pace.py).
+            if not reuse and not full and i < len(previous['states']) and self.paced((inbox, i), {tile['entity'], *self.related_entities(tile, inbox)}, dirty):
+                reuse = True
             # A screen on this route has no hello, and none of the flags a newer option needs.
             states.append(previous['states'][i] if reuse else await self.tile_message(i, tile, features=frozenset(), inbox=inbox))
         outgoing = []
@@ -3602,8 +4028,24 @@ class Manager:
         if registry is not self._seen_registry:
             # A new registry can change names and display precision: rebuild everything once.
             self._seen_registry = registry
-            return None
+            dirty = None
+        # The tiles drawn from sensors whose beat came (value_pace.py): their sensors count as changed once more.
+        again, due = self.value_pace.beat(time.monotonic())
+        if dirty is not None:
+            dirty |= again
+        if self._pace_wake is not None:
+            self._pace_wake.cancel()
+            self._pace_wake = None
+        if due is not None:
+            # Wakes the sync loop at the next beat; a pass sooner simply keeps the tiles that wait.
+            self._pace_wake = asyncio.get_running_loop().call_later(max(0.0, due - time.monotonic()), self.ha.changed.set)
         return dirty
+
+    def paced(self, key, shown, dirty):
+        """Whether a tile or a page's top bar, which shows the entities `shown` and is drawn anew because of `dirty`,
+        keeps what it sent until its beat: only sensors changed and it went out within the beat (value_pace.py, GitHub
+        #539). `key` names it on its screen."""
+        return not self.value_pace.go(key, set(shown) & dirty, time.monotonic())
 
     async def run(self):
         while True:
@@ -3676,7 +4118,11 @@ class Manager:
                         await self.ping(inbox, screen)
                 except Exception as error:
                     self.sent.pop(inbox, None)
-                    if inbox in self.page_senders: self.page_senders[inbox].disconnected()
+                    if inbox in self.page_senders:
+                        # An answer that did not come says nothing of what the screen holds (docs/PAGES.md).
+                        sender = self.page_senders[inbox]
+                        if isinstance(error, TimeoutError): sender.timed_out()
+                        else: sender.disconnected()
                     self.status[inbox] = english('addon.status.retrying')
                     LOG.warning('Retrying screen sync (%s)', type(error).__name__)
                     await asyncio.sleep(1)
@@ -3800,9 +4246,10 @@ class Manager:
             photos = self.photos.state(screen.get('id'), choice['photos']) if wanted else {'ready': False}
             if not wanted:
                 self.photos.forget(screen.get('id'))
-        message = screen_saver.message(choice, self.ha.states, pictures, short, media_extras, self.player_ground, keys,
+        message = screen_saver.message(choice, self.ha.states, pictures, core.words, media_extras, self.player_ground, keys,
                                        held=self.saver_shown.get(screen.get('id'), ''), bar=self.saver_item if row else None,
-                                       broken=broken, faces=faces, photos=photos, plugins=self.saver_plugins(screen, choice))
+                                       broken=broken, faces=faces, photos=photos, plugins=self.saver_plugins(screen, choice),
+                                       paper=is_paper(screen))
         # A plugin's face or step gets its options with the manifest's defaults, as a plugin tile does (plugin API 0.14).
         if 'pf' in message and core.plugins_enabled():
             message['pf']['o'] = self.plugins.saver_values(screen.get('id'), message['pf']['p'], message['pf']['o'])
@@ -3819,7 +4266,7 @@ class Manager:
                                       getattr(self.ha, 'time_zone', None), getattr(self.ha, 'state_words', None))[0]
 
     async def sync_saver(self, inbox, screen):
-        with tile_icons.carrying(self.icons.on_screen(inbox)):
+        with self.drawing(inbox, screen):
             return await self._sync_saver(inbox, screen)
 
     async def _sync_saver(self, inbox, screen):
@@ -4165,9 +4612,10 @@ class Manager:
         # measured above, so every screen shows the same moment.
         await asyncio.gather(*(send(key, group) for key, group in groups.items()))
 
-    async def broadcast(self, event_type, data):
+    async def broadcast(self, event_type, data, sound_kind='alert'):
         """An alert event for every screen, or for the screens its `screen` names (app 0.2.133): the matching action on each
-        screen that can show it, all at once."""
+        screen that can show it, all at once. A screen that plays sounds as files hears the sound chosen for `sound_kind`
+        with it (docs/SOUNDS.md): an alert's, a doorbell's chime for a ring shown as an alert, none for None."""
         action = BROADCAST_EVENTS[event_type]
         service_data, unusable = alert_data(data) if action == 'show_alert' else ({}, [])
         camera, usable = alert_camera(data) if event_type == BROADCAST_SHOW else ('', True)
@@ -4236,10 +4684,53 @@ class Manager:
                 self.alert_actions[screen['node']] = (key, {'ok': button, 'button2': button2 if screen['node'] in chooses else None})
         if viewers and any(screen in shown for screen in viewers):
             await self.alert_images(camera, [screen for screen in viewers if screen in shown])
+        if event_type == BROADCAST_SHOW and sound_kind and data.get('sound') is not False:
+            await self.alert_sounds(sound_kind, shown)
         result = {'sent': len(ready) - len(failed), 'skipped': len(skipped), 'failed': len(failed)}
         if wanted:
             result['unknown'] = unknown
         return result
+
+    async def sound_test(self, kind, screen_id):
+        """A screen plays its sound of `kind` now, as it would for real (docs/SOUNDS.md, "Volume"): a call's ring as a ring
+        of a few seconds at the volume a ring stands at, nobody on the other end; a chime or an alert's sound once.
+        ValueError: 'unknown', 'none' (it plays no sound), 'older' (its firmware takes no sounds as files), 'busy'."""
+        screen = next((s for s in self.screens() if s.get('id') == screen_id), None)
+        if kind not in sounds.KINDS or screen is None:
+            raise ValueError('unknown')
+        if self.sounds.sound_of(kind, screen_id) == sounds.NONE:
+            raise ValueError('none')
+        transport, scope = self.transport(screen['id'], screen), self.page_scope(screen['id'])
+        if kind == 'call':
+            node = screen.get('node')
+            if not node or node not in self.call_screens():
+                raise ValueError('older')
+            if self.calls.of(node):
+                raise ValueError('busy')
+            base = await self.link_base(screen)
+            if not base:
+                raise ValueError('older')
+            key = 'test' + secrets.token_hex(2)
+            ring = {'v': 1, 'op': 'call', 'k': key, 's': calls.RING, 'n': t('addon.sounds.test')[:60], 'vd': 0,
+                    'rt': self.sounds.link('call', base, screen_id)}
+            await self.send_auxiliary(screen['id'], ring, transport, scope)
+
+            async def end():
+                await asyncio.sleep(sounds.TEST_RING_SECONDS)
+                await self.send_auxiliary(screen['id'], {'v': 1, 'op': 'call', 'k': key, 's': calls.END, 'n': ring['n'], 'vd': 0, 'w': calls.HUNG_UP},
+                                          self.transport(screen['id'], screen), self.page_scope(screen['id']))
+            asyncio.ensure_future(end())
+            return
+        link = await self.sound_link(kind, screen)
+        if not link:
+            raise ValueError('older')
+        await self.send_auxiliary(screen['id'], sounds.sound_message(link), transport, scope)
+
+    async def alert_sounds(self, kind, screens):
+        """The sound of `kind` on each screen that shows an alert and plays sounds as files (the op `sound`)."""
+        links = await asyncio.gather(*(self.sound_link(kind, screen) for screen in screens))
+        await asyncio.gather(*(self.send_auxiliary(screen['id'], sounds.sound_message(link), self.transport(screen['id'], screen), self.page_scope(screen['id']))
+                               for screen, link in zip(screens, links) if link and link != sounds.NONE), return_exceptions=True)
 
     async def tile_event(self, event_type, data):
         """One tile event: the screen it names, the changed layout, saved and pushed like the editor does. Returns the
@@ -4254,7 +4745,9 @@ class Manager:
             # meanwhile makes a new revision, and a layout laid over the one before it would undo that save without a
             # word: start again from what is there now. Two saves in a row within one wait is as rare as it gets.
             before = self.store.get(inbox)   # a copy of the record as stored: a save meanwhile shows as another one
-            layout, tile = run_tile_event(self.layouts.get(inbox) or {'title': screen['name'], 'tiles': []}, TILE_EVENTS[event_type], data,
+            # A page named by its id (the sensor's page_list) becomes its number of this moment, for the rules below.
+            named = event_page_ids(data, [page_id for page_id, _ in page_list(before)])
+            layout, tile = run_tile_event(self.layouts.get(inbox) or {'title': screen['name'], 'tiles': []}, TILE_EVENTS[event_type], named,
                                           firmware >= PAGE_TILE_REPEAT_MIN_FIRMWARE, self.layout_grid(inbox, screen).for_firmware(firmware),
                                           firmware >= ENTITY_REPEAT_MIN_FIRMWARE)
             await self.check_supported(inbox, layout)
@@ -4300,7 +4793,8 @@ class Manager:
             layout, node = self.layouts.get(inbox), screen.get('node')
             if not layout or not node:
                 continue
-            snapshot = layout_snapshot(screen, layout, self.layout_grid(inbox, screen).for_firmware(self.firmware_version(inbox, screen)))
+            snapshot = layout_snapshot(screen, layout, self.layout_grid(inbox, screen).for_firmware(self.firmware_version(inbox, screen)),
+                                       page_list(self.store.get(inbox)))
             if self.published.get(inbox) == snapshot:
                 continue
             try:
@@ -4416,17 +4910,20 @@ class Manager:
                          await asyncio.gather(*(self.doorbell_link(screen, camera) for screen in views))))
         talks = dict(zip((screen['id'] for screen in views),
                          await asyncio.gather(*(self.doorbell_talk(screen, camera) for screen in views))))
+        chimes = dict(zip((screen['id'] for screen in views),
+                          await asyncio.gather(*(self.sound_link('doorbell', screen) for screen in views))))
         if any(links.values()):
             self.live.warm(camera)  # its first picture on its way before the first screen opens its link
         state = self.doorbell_lock_state(door)
         sent = await self.doorbell_send(views, lambda screen: self.doorbells.message(key, door_state=state, link=links.get(screen['id']),
-                                                                                  talk=talks.get(screen['id']))) if views else 0
+                                                                                  talk=talks.get(screen['id']), chime=chimes.get(screen['id']))) if views else 0
         if door and door.get('lock') and views:
             asyncio.ensure_future(self.doorbell_follow_lock(key))
         alerts = {'sent': 0, 'skipped': 0, 'failed': 0}
         if others:
             alerts = await self.broadcast(BROADCAST_SHOW, {'title': name, 'icon': doorbell.ALERT_ICON, 'camera': camera,
-                                                           'timeout': timeout, 'screen': [screen['node'] for screen in others]})
+                                                           'timeout': timeout, 'screen': [screen['node'] for screen in others]},
+                                          sound_kind='doorbell' if chime is not False else None)
         LOG.info('%s: %s on %d screens with its view, %d with its alert', doorbell.SHOW, camera, sent, alerts.get('sent', 0))
         asyncio.ensure_future(self.doorbell_unanswered(key, timeout))
         result = {'sent': sent, 'alerts': alerts.get('sent', 0), 'skipped': alerts.get('skipped', 0) + len(views) - sent,
@@ -4573,6 +5070,73 @@ class Manager:
                          'ip': screen.get('ip') or ''}
         return out
 
+    def steps_of_screen(self, screen):
+        """The own steps of a screen's board (docs/BOARD_STEPS.md, boards.yaml `steps`), each with its state for this
+        screen: what its hello says it sees done, and what a person said. Empty for a board without steps."""
+        steps = (SHAPES.get(board_of(screen), {}).get('catalog') or {}).get('steps')
+        if not steps:
+            return []
+        sender = self.page_senders.get(self.aliases.get(screen.get('id'), screen.get('id')))
+        return board_steps.view(steps, getattr(sender, 'steps', None), self.board_steps.of(screen.get('id')))
+
+    async def ask_steps(self, inbox):
+        """A screen's own steps, asked of the screen this moment: the page of a step waits for it, as for a chip that
+        just got its firmware and now answers the screen. A screen that does not answer keeps what it said last."""
+        inbox = self.aliases.get(inbox, inbox)
+        screen = self.screen(inbox)
+        if screen is None:
+            raise ValueError(t('addon.errors.not_paired'))
+        with contextlib.suppress(Exception):
+            if self.sent.get(inbox):
+                await self.ping(inbox, screen)
+            elif self.answers(inbox, screen):
+                # A screen that has no layout yet (it was installed a minute ago, which is when New screen asks) has
+                # no session to ping in: it is asked with a hello, which no delivery is using.
+                await self.page_sender(inbox, screen).probe(empty=inbox not in self.layouts)
+        return self.steps_of_screen(screen)
+
+    def answer_step(self, inbox, step, said):
+        """A person's word for a step of this screen: 'later', 'done' where the screen cannot see it, '' to take it back."""
+        inbox = self.aliases.get(inbox, inbox)
+        screen = self.screen(inbox)
+        if screen is None:
+            raise ValueError(t('addon.errors.not_paired'))
+        steps = (SHAPES.get(board_of(screen), {}).get('catalog') or {}).get('steps')
+        try:
+            self.board_steps.answer(steps, inbox, step, said)
+        except ValueError:
+            raise ValueError(t('addon.errors.steps.request')) from None
+        return self.steps_of_screen(screen)
+
+    def plays_sounds(self, screen):
+        """Whether a screen takes the sounds of docs/SOUNDS.md as files: a speaker and the hello's `sounds`."""
+        sender = self.page_senders.get(screen['id'])
+        return sounds.FEATURE in (getattr(sender, 'features', None) or ()) and bool((self.caps_of_screen(screen) or {}).get('speaker'))
+
+    async def sound_link(self, kind, screen):
+        """The link of the sound `screen` plays for `kind` (sounds.link, `none` for silence), or None when the screen takes
+        no sounds as files or has no address for this app."""
+        if not self.plays_sounds(screen):
+            return None
+        base = await self.link_base(screen)
+        buzzer = sounds.BUZZER_FEATURE in (getattr(self.page_senders.get(screen['id']), 'features', None) or ())
+        return self.sounds.link(kind, base, screen['id'], buzzer) if base else None
+
+    def sound_screens(self):
+        """Per kind the screens that can play its sound (the editor's lists): a call's from the module call, the others
+        every screen with a speaker, a doorbell's only where the module doorbell is (or the screen said nothing yet)."""
+        out = {'call': [{'id': mine['screen']['id'], 'name': mine['name']} for mine in self.call_screens().values() if mine['speaks']],
+               'doorbell': [], 'alert': []}
+        for screen in self.screens():
+            if not (self.caps_of_screen(screen) or {}).get('speaker'):
+                continue
+            row = {'id': screen['id'], 'name': self.labels.get(screen.get('device_id')) or screen.get('name') or screen['id']}
+            features = getattr(self.page_senders.get(screen['id']), 'features', None)
+            out['alert'].append(row)
+            if features is None or 'doorbell' in features:
+                out['doorbell'].append(row)
+        return {kind: sorted(rows, key=lambda row: str(row['name']).lower()) for kind, rows in out.items()}
+
     def call_switch_on(self, screen, switch):
         """Whether one of the screen's own call switches is on (calls.switch_on)."""
         device = screen.get('device_id')
@@ -4623,11 +5187,17 @@ class Manager:
                 self.call_switches.pop(out.key, None)
                 self.call_direct.pop(out.key, None)
                 self.call_relayed.discard(out.key)
+            self.call_prepare(out, known)
             mine = known.get(out.node)
             if not mine:
                 continue
             peer = known.get(out.peer) or {}
             message = calls.message(out, name=peer.get('name', out.peer), icon=glyph_of(peer.get('icon') or CALL_ICON))
+            if out.state == calls.RING:
+                # The tone this screen rings with (docs/SOUNDS.md): a file it downloads once and keeps, or `none`.
+                base = await self.link_base(mine['screen'])
+                if base:
+                    message['rt'] = self.sounds.link('call', base, mine['screen']['id'])
             # Straight between the two screens where both can and neither said it could not reach the other
             # (docs/CALLS.md, "Screen to screen"): each serves under its token and fetches the other's. Whether two
             # addresses reach each other cannot be told from here, so the attempt decides and a screen says `direct`.
@@ -4659,6 +5229,23 @@ class Manager:
                     if switch is not None:
                         message.update(switch.keys())
             await self.send_auxiliary(mine['screen']['id'], message, self.transport(mine['screen']['id'], mine['screen']), self.page_scope(mine['screen']['id']))
+
+    def call_prepare(self, out, known):
+        """The cameras of a video call start while it rings (docs/CALLS.md, "Ready before the answer"): this app reads
+        both screens' video from the first ring, as it will in the call, so each camera, its encoder and this app's
+        decoder stand when the call is answered and the first picture is there at once. Nobody sees a picture before the
+        answer: a source without a link sends nothing to a glass. A call that ends unanswered lets the cameras go, and
+        they stop and give their memory back by themselves (Screen camera 0.7.0). Not for a call straight between the
+        two screens, which this app's sources have no part in."""
+        if out.state in (calls.OUT, calls.RING):
+            mine, peer = known.get(out.node) or {}, known.get(out.peer) or {}
+            if not out.video or out.key in self.call_ready or (mine.get('direct') and peer.get('direct') and out.key not in self.call_relayed):
+                return
+            self.call_ready[out.key] = [self.live.keep(screen_source.PREFIX + node) for node, facts in ((out.node, mine), (out.peer, peer))
+                                        if facts.get('films') and node not in self.call_cameras_off]
+        elif out.key in self.call_ready:
+            # Live: the screens open their links within a moment, and each source lingers that long. Ended: nobody will.
+            self.live.let_go(self.call_ready.pop(out.key))
 
     def call_switch(self, key, known):
         """The voice switch of the call `key`, made when its first end goes live; None once the call is gone."""
@@ -4851,6 +5438,14 @@ def create_app(manager, development=False):
         # A plugin's picture is asked for under its commit (plugins.image_url), so it too can be kept: a day.
         elif request.path.startswith('/api/plugins/') and request.path.endswith('/image') and response.status == 200:
             response.headers['Cache-Control'] = 'private, max-age=86400'
+        # A plugin's module for the preview is asked for under its version and the preview's number
+        # (plugins.modules_on), so a browser keeps it as well and the app hands it out once.
+        elif request.path.startswith('/api/plugins/') and request.path.endswith('/module') and response.status == 200:
+            response.headers['Cache-Control'] = 'private, max-age=86400'
+        # So is a picture of its README asked for under the commit (`v`); a folder's has none and is asked for again.
+        elif request.path.startswith('/api/plugins/') and '/readme/' in request.path and request.query.get('v') \
+                and response.status == 200:
+            response.headers['Cache-Control'] = 'private, max-age=86400'
     app.on_response_prepare.append(cache_assets)
 
     # The page is the Vite build of web/ (npm run build writes it here): index.html names its script and styles
@@ -4860,6 +5455,9 @@ def create_app(manager, development=False):
     async def index(request):
         # SCREEN_DEV reads the file every time, so a fresh `npm run build` shows up without a restart.
         return web.Response(text=(static / 'index.html').read_text() if development else page, content_type='text/html')
+    # The editor's script the page gets (index above): read again with the page under SCREEN_DEV, so the live answer and
+    # the page never name two (a page that runs another reloads itself, web/src/stores/editor-version.ts).
+    served_bundle = (lambda: editor_bundle(static)) if development else (lambda: EDITOR_BUNDLE)
     def light_payload(screens=None):
         """Screens and update status: everything that changes while the page is open."""
         if screens is None:
@@ -4934,6 +5532,10 @@ def create_app(manager, development=False):
             # And the grid it was built with, when its own YAML chose one (app 0.4.31 rows, app 0.4.85 columns and rows).
             screen['built_grid'] = manager.built_as(screen, profiles).get('built_grid')
             screen['shape'] = shape_of(screen)
+            # The inks its glass prints with now (core.inks_of): its own word where it says one, since a panel's
+            # greys are a setting of the board (Greys) its owner may have turned; what its board starts with
+            # otherwise (core.inks_at_first). Its Preview and its picture on the overview are drawn in these (inksOf in the editor).
+            screen['shape'] = {**screen['shape'], 'inks': core.inks_of(screen)}
             # A screen that takes another grid runs on the one its saved layout gives it, offline too (firmware 0.53.0+):
             # the mockup shows that grid, not the one the screen reported before the layout reached it.
             if screen['grids'] and source:
@@ -4959,6 +5561,8 @@ def create_app(manager, development=False):
             screen['vacuum_tile'] = has_module(screen, 'vacuum_card')
             # The template tile (docs/TEXT_TILE.md): only a board with the module text_card draws it.
             screen['text_tiles'] = has_module(screen, text_tile.FEATURE)
+            # Used today and Solar today (docs/ENERGY_HISTORY.md): only a board with the module energy_history draws them.
+            screen['energy_tiles'] = has_module(screen, energy_history.FEATURE)
             # The Call tile: only a screen that says it can (a build of the full tier without live pictures, a microphone or a
             # speaker has the module and cannot).
             screen['call_tiles'] = calls.FEATURE in (getattr(manager.page_senders.get(screen['id']), 'features', None) or ())
@@ -4998,6 +5602,10 @@ def create_app(manager, development=False):
                 screen['feedback'] = None
             # How a plugin it runs works for you (docs/PLUGINS.md, "Likes, ratings and counting"): the stars card.
             screen['plugin_ask'] = manager.plugins.ask_card(screen) if editor_features['plugins'] else None
+            # A plugin for hardware its board has (plugin_defaults.py): suggested once, above the screen.
+            screen['plugin_suggest'] = manager.plugins.suggest_card(screen) if editor_features['plugins'] else None
+            # Its board's own steps (docs/BOARD_STEPS.md): what is left to do with it beyond its firmware, and what is done.
+            screen['steps'] = manager.steps_of_screen(screen)
         return {'csrf': csrf, 'connected': manager.ha.online, 'screens': screens,
                 'editor_features': editor_features,
                 'pending': manager.pending_profiles(screens, profiles),
@@ -5008,6 +5616,17 @@ def create_app(manager, development=False):
                 'builds': manager.builds(screens, profiles),
                 # The build server: paired or not, there or not, on or off, what it builds (build_server.py).
                 'build_server': manager.build_server.view(),
+                # The ESPHome every screen builds with here, the image's (screen_manager/Dockerfile): Settings, Builds says
+                # it, for whoever builds a screen elsewhere (docs/RELEASING.md, "ESPHome versions").
+                'esphome': build_server.esphome_version() or None,
+                # What the builds left in /data, the automatic clean-up and whether the page offers one (build_files.py).
+                'build_files': manager.build_files.view(),
+                # Whether a build here has the memory it needs, said before a build starts (docs/BUILDS.md, "Before a
+                # build"): tight without a build server, the editor warns where builds are started.
+                'build_room': manager.build_room(),
+                # The editor's bundle this app serves (static/index.html): a page that runs another one reloads itself
+                # once nothing is in progress (web/src/stores/editor-version.ts).
+                'editor': served_bundle(),
                 # What this app shares about plugins (plugin_likes.py): the likes' yes, counting, whether cards ask.
                 'plugin_sharing': manager.plugins.liker.view() if editor_features['plugins'] else None,
                 # The live streams of every screen together against the most the app serves (live_stream.py): the
@@ -5077,7 +5696,10 @@ def create_app(manager, development=False):
         grid = manager.verified_grid(inbox)
         if screen is None or grid is None:
             raise LayoutError(t('addon.errors.not_paired'))
-        if not isinstance(data, dict) or not isinstance(data.get('prompt'), str) or not data['prompt'].strip():
+        # Restructuring the person's own tiles (docs/LAYOUTBOT.md, "Restructuring"): a page or the whole screen, asked by
+        # its own key in the chat, with or without words of the person's.
+        restructure = data.get('restructure') if isinstance(data, dict) and isinstance(data.get('restructure'), dict) else None
+        if not isinstance(data, dict) or not isinstance(data.get('prompt'), str) or (not data['prompt'].strip() and restructure is None):
             raise ValueError(t('addon.errors.pages.fields'))
         # An editor from before plans (it applied a whole document the add-on made) would show nothing of this answer:
         # it is told to reload, as an old tab is for a save (LAYOUTBOT_PLAN).
@@ -5092,8 +5714,12 @@ def create_app(manager, development=False):
         known = {entity['id'] for entity in entities}
         name_of = lambda item: manager.labels.get(item.get('device_id')) or item['name']
         # The other screens with a page document, described to the model only when the person chose all screens.
+        if restructure is not None:
+            restructure = {'scope': restructure.get('scope'), 'page': restructure.get('page')}
+            if not layoutbot.scope_entities(draft, restructure):
+                raise ValueError(t('addon.layoutbot.nothing_to_restructure'))
         others = []
-        if data.get('all_screens') is True:
+        if data.get('all_screens') is True and restructure is None:
             for other in manager.screens():
                 record = manager.store.get(other['id'])
                 other_grid = manager.verified_grid(other['id'])
@@ -5102,10 +5728,15 @@ def create_app(manager, development=False):
                 others.append({'id': other['id'], 'name': name_of(other), 'grid': other_grid,
                                'sections': has_module(other, 'sections'), 'document': record['layout']})
         answer, seconds = await layoutbot.ask(manager.ha.request, data['prompt'][:layoutbot.PROMPT_CHARS], draft, grid,
-                                              entities, has_module(screen, 'sections'), agent, name=name_of(screen), others=others)
+                                              entities, has_module(screen, 'sections'), agent, name=name_of(screen), others=others,
+                                              restructure=restructure)
         words = lambda notes: [t(f"addon.layoutbot.notes.{note['key']}", **{k: v for k, v in note.items() if k != 'key'}) for note in notes]
-        # Another screen's plan is checked against its saved document; the editor shows it before anything is saved.
-        plan, notes, elsewhere = layoutbot.answered(answer, draft, known, others, data.get('all_screens'))
+        if restructure is not None:
+            plan, notes = layoutbot.restructured(answer, draft, restructure, entities)
+            elsewhere = []
+        else:
+            # Another screen's plan is checked against its saved document; the editor shows it before anything is saved.
+            plan, notes, elsewhere = layoutbot.answered(answer, draft, known, others, data.get('all_screens'))
         elsewhere = [{**other, 'notes': words(other['notes'])} for other in elsewhere]
         LOG.info('Layoutbot answered in %.1f s with %s (%d notes, %d other screens)', seconds, agent, len(notes), len(elsewhere))
         return web.json_response({'version': LAYOUTBOT_PLAN, 'reply': answer.get('reply') if isinstance(answer.get('reply'), str) else '',
@@ -5355,12 +5986,25 @@ def create_app(manager, development=False):
     async def update_screen(request):
         data = await request.json() if request.can_read_body else {}
         return web.json_response(manager.updates.start(request.match_info['inbox'], data.get('host'), data.get('reinstall') is True))
+    async def update_everything(request):
+        """A screen's firmware update and its plugin updates in one build (Plugins.update_everything)."""
+        data = await request.json() if request.can_read_body else {}
+        result = await manager.plugins.update_everything(request.match_info['inbox'], data if isinstance(data, dict) else {})
+        manager.notify()
+        return web.json_response(result)
+    async def plugin_back(request):
+        """A plugin back to the version a screen ran before its last update (Plugins.go_back)."""
+        result = manager.plugins.go_back(request.match_info['inbox'], request.match_info['plugin'])
+        return web.json_response(result)
     async def update_all(request):
         # `reinstall`: Reinstall all from dev, every screen again with the newest dev (dev channel only).
         data = await request.json() if request.can_read_body else {}
         return web.json_response({'started': manager.updates.start_all(isinstance(data, dict) and data.get('reinstall') is True)})
     async def update_settings(request):
-        manager.updates.set_auto((await request.json()).get('auto'))
+        data = await request.json()
+        if not isinstance(data, dict):
+            raise ValueError(t('addon.errors.updates.automatic'))
+        manager.updates.set_choices(**{key: data[key] for key in ('auto', 'hour') if key in data})
         return web.json_response(manager.updates.summary())
     async def inspector(request):
         screen=manager.screen(request.match_info['inbox'])
@@ -5528,6 +6172,10 @@ def create_app(manager, development=False):
                     if isinstance(value, (str, int, float)):
                         attributes[key] = value
                 attributes['artwork_mark'] = (media_extras(state.get('attributes', {})) or {}).get('pic', '')
+            # A sensor's state class (editor only, never to a screen): a counter (total, total_increasing) starts as a
+            # value, anything else that is a number as a meter (web/src/model/sensor-look.ts).
+            if eid.startswith('sensor.') and isinstance(state.get('attributes', {}).get('state_class'), str):
+                attributes['state_class'] = state['attributes']['state_class']
             if eid.startswith('automation.') and isinstance(state.get('attributes', {}).get('current'), int):
                 # How many runs go on right now: a tile set to run its actions is coloured while they do.
                 attributes['current'] = state['attributes']['current']
@@ -5558,7 +6206,21 @@ def create_app(manager, development=False):
         # A template tile of the preview is rendered now, not at the sync loop's next pass.
         if any(tile.get('entity') == text_tile.TEXT_TILE for tile in tiles):
             await manager.sync_templates()
-        values = [await manager.tile_message(index, tile, lamps=True) for index, tile in enumerate(tiles)]
+        # The preview is built with the vacuum card's module (modules.py `preview`): a vacuum's tile gets its card's block.
+        # The preview is this app's own firmware: it draws an icon that stands in a text (drawn_text.py).
+        with drawn_text.drawing({}, True):
+            values = [await manager.tile_message(index, tile, lamps=True, vacuum_card_drawn=True) for index, tile in enumerate(tiles)]
+        # `examples`: the slots whose tile is shown with its plugin's own example, where it has one, instead of what it
+        # reads now. A tile that is on no page yet (the library's tiles of a plugin at each size) would only say that
+        # it waits to be set up (docs/EMULATOR_ARCHITECTURE.md, "The page editor's own cards").
+        examples = data.get('examples')
+        if isinstance(examples, list) and core.plugins_enabled():
+            wanted = {slot for slot in examples if type(slot) is int}
+            grid = grid_of_record(record)
+            for index, tile in enumerate(tiles):
+                if tile.get('slot') in wanted and core.plugin_tile(tile.get('entity')):
+                    span = 'x'.join(str(n) for n in grid.dimensions(core.tile_size(tile)))
+                    values[index] = await manager.plugins.example_message(index, tile, span) or values[index]
         bars = [manager.header_message({'header': {'items': bar_items(page)}})['items']
                 for page in record['layout']['pages']]
         region = manager.page_region()
@@ -5660,6 +6322,101 @@ def create_app(manager, development=False):
         service, unusable = alert_data(data)
         await manager.ha.call(alert_service(screen['node']), service)
         return web.json_response({'sent': 1, 'failed': 0, 'skipped': 0, 'unusable': unusable})
+    async def alarms_view(request):
+        """Events, Alarm: every alarm panel with what the screens do when it goes off (alarm_screens)."""
+        return web.json_response(manager.alarm_screens.view(manager.ha.states))
+    async def alarms_change(request):
+        """Events, Alarm: one alarm's screens ("all" or ids) and code length. Every screen gets its tiles again."""
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError(t('addon.errors.layout.invalid_setting', setting='alarm'))
+        try:
+            manager.alarm_screens.set(body.get('entity'), body.get('screens', alarm_screens.ALL), body.get('send_after', 'off'))
+        except ValueError as error:
+            raise ValueError(t('addon.errors.layout.invalid_setting', setting=str(error))) from None
+        manager.ha.changed.set()
+        return web.json_response(manager.alarm_screens.view(manager.ha.states))
+    async def steps_ask(request):
+        """A screen's own steps (docs/BOARD_STEPS.md), asked of the screen now."""
+        return web.json_response({'steps': await manager.ask_steps(request.match_info['inbox'])})
+    async def step_answer(request):
+        """A person's word for one step: {"answer": "later" | "done" | ""}."""
+        body = await request.json()
+        said = body.get('answer') if isinstance(body, dict) else None
+        if not isinstance(said, str):
+            raise ValueError(t('addon.errors.steps.request'))
+        steps = manager.answer_step(request.match_info['inbox'], request.match_info['step'], said)
+        manager.notify()
+        return web.json_response({'steps': steps})
+    async def chip_firmware(request):
+        """Tessera's firmware for a board's second chip, for the browser to write to it (the kind chip_firmware)."""
+        found = board_steps.chip_file(request.match_info['chip'])
+        if found is None:
+            raise web.HTTPNotFound()
+        return web.Response(body=found[0], content_type='application/octet-stream',
+                            headers={'Content-Disposition': f'attachment; filename="{found[1]}"', 'Cache-Control': 'no-cache'})
+    def sound_error(error):
+        return ValueError(t(f'addon.errors.sounds.{error}', seconds=f'{sounds.MAX_SECONDS:g}', most=sounds.MAX_OWN))
+    async def sounds_view(request):
+        """Events (Calls, Doorbell, Alerts): every sound, and per kind the one for every screen and each screen's own."""
+        return web.json_response(manager.sounds.view(manager.sound_screens()))
+    async def sound_file(request):
+        """A sound as the screens get it, for the editor to play."""
+        volume = request.query.get('volume')
+        try:
+            volume = int(volume) if volume not in (None, '') else None
+        except ValueError:
+            volume = None
+        data = manager.sounds.wav(request.match_info['sound'], volume)
+        if data is None:
+            raise web.HTTPNotFound()
+        return web.Response(body=data, content_type='audio/wav', headers={'Cache-Control': 'no-cache'})
+    async def sound_add(request):
+        """A sound someone cut in the editor, as a WAV of 16 kHz mono (sounds.checked). Read in parts against the longest
+        sound (sounds.MOST_BYTES), past the app's limit for a request (128 KB): five seconds are 160 KB."""
+        data = bytearray()
+        async for part in request.content.iter_chunked(64 * 1024):
+            data += part
+            if len(data) > sounds.MOST_BYTES:
+                raise sound_error('long')
+        try:
+            sound = manager.sounds.add(request.query.get('name', ''), data)
+        except ValueError as error:
+            raise sound_error(str(error)) from None
+        return web.json_response({'id': sound, **manager.sounds.view(manager.sound_screens())})
+    async def sound_remove(request):
+        try:
+            manager.sounds.remove(request.match_info['sound'])
+        except ValueError as error:
+            raise sound_error(str(error)) from None
+        return web.json_response(manager.sounds.view(manager.sound_screens()))
+    async def sound_volume(request):
+        """How loud the screens play a kind of sound, in dB of full scale (sounds.VOLUME_RANGE)."""
+        body = await request.json()
+        try:
+            manager.sounds.set_volume(str((body or {}).get('kind') or ''), (body or {}).get('volume'))
+        except (ValueError, AttributeError):
+            raise sound_error('volume') from None
+        return web.json_response(manager.sounds.view(manager.sound_screens()))
+    async def sound_test(request):
+        """The Test key of a screen: it plays its sound of a kind as it would for real (manager.sound_test)."""
+        body = await request.json()
+        body = body if isinstance(body, dict) else {}
+        try:
+            await manager.sound_test(str(body.get('kind') or ''), str(body.get('screen') or ''))
+        except ValueError as error:
+            raise sound_error(str(error)) from None
+        return web.json_response({'ok': True})
+    async def sound_choose(request):
+        """The sound of a kind for every screen (`screen` empty) or for one ('' follows every screen's)."""
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise sound_error('unknown')
+        try:
+            manager.sounds.choose(str(body.get('kind') or ''), str(body.get('screen') or ''), str(body.get('sound') or ''))
+        except ValueError as error:
+            raise sound_error(str(error)) from None
+        return web.json_response(manager.sounds.view(manager.sound_screens()))
     async def test_doorbell(request):
         """Events, Doorbell, Try it: one ring to one screen or to every screen, as esp_screens_doorbell sends it."""
         body = await request.json()
@@ -5708,6 +6465,11 @@ def create_app(manager, development=False):
         only on request. Home Assistant loads it at its next start (restart_for_video)."""
         return web.json_response({**screen_video.install(manager.videos.directory), **{
             k: v for k, v in manager.video_status().items() if k in ('loaded', 'screens', 'entries')}})
+    async def download_video(request):
+        """Settings, Video in Home Assistant, Download: the integration as a zip for a Home Assistant this app cannot write
+        to (an app in Docker on its own, GitHub #357); writes nothing."""
+        return web.Response(body=screen_video.archive(), content_type='application/zip',
+                            headers={'Content-Disposition': f'attachment; filename="{screen_video.DOMAIN}.zip"'})
     async def restart_for_video(request):
         """Settings, Video in Home Assistant, Restart Home Assistant: as its own Restart does (homeassistant.restart,
         which checks the configuration first and refuses to restart a broken one)."""
@@ -5752,6 +6514,22 @@ def create_app(manager, development=False):
         except ValueError:
             raise ValueError(t('addon.errors.firmware.build_gone')) from None
         return web.json_response(manager.build_queue.log(number))
+    async def firmware_build_cancel(request):
+        """A person cancels a build of the line, waiting or running (BuildQueue.cancel, GitHub #499): the answer is that
+        build; it ends `cancelled` and the next one starts."""
+        try:
+            number = int(request.match_info['build'])
+        except ValueError:
+            raise ValueError(t('addon.errors.firmware.build_gone')) from None
+        return web.json_response(manager.build_queue.view(manager.build_queue.cancel(number)))
+    async def firmware_logs(request):
+        """Every build log kept on disk, newest first (build_logs.py): what each build was and how it ended."""
+        return web.json_response({'logs': manager.build_logs.listed()})
+    async def firmware_log_file(request):
+        """One kept build log as a file to save (build_logs.py)."""
+        path = manager.build_logs.path(request.match_info['key'])
+        return web.Response(body=path.read_bytes(), content_type='text/plain', charset='utf-8',
+                            headers={'Content-Disposition': f'attachment; filename="{path.name}"', 'Cache-Control': 'no-store'})
     async def firmware_override(request):
         return web.json_response(manager.firmware.override(request.match_info['file']))
     async def firmware_override_save(request):
@@ -5768,7 +6546,16 @@ def create_app(manager, development=False):
             clash = name_clash(data.get('name'), data.get('friendly_name'), manager.taken_names())
             if clash:
                 raise ValueError(clash)
-        return web.json_response(manager.firmware.install(data))
+        # What the wizard's Plugins step kept ticked of the plugins suggested for the board goes into the first build.
+        chosen = data.pop('plugins', None) if isinstance(data, dict) else None
+        prepared = None
+        if isinstance(chosen, dict) and core.plugins_enabled():
+            def prepared(made):
+                try:
+                    manager.plugins.start_with(made['file'], data['name'], data.get('board'), chosen)
+                except Exception as error:  # noqa: BLE001 - the screen is made without them; its card suggests them again
+                    LOG.warning('The plugins chosen for %s did not go into its first build: %s', made['file'], error)
+        return web.json_response(manager.firmware.install(data, prepared=prepared))
     async def firmware_wifi(request):
         """New screen → Wi-Fi: another network or password in ESPHome's secrets.yaml (app 0.4.32), for a screen that did
         not come online. Every screen builds with these two lines, so each takes them at its next update."""
@@ -5944,6 +6731,28 @@ def create_app(manager, development=False):
             raise build_server_refused(error) from None
     async def build_server_forget(request):
         return web.json_response(await manager.build_server.forget())
+    # ---- The build files (build_files.py, docs/BUILDS.md "Build files") ----
+    async def build_files_start(app):
+        # The sizes once when the app starts, off the loop; the first answers have none yet.
+        app['build_files_measure'] = asyncio.get_running_loop().create_task(manager.build_files.measure())
+    app.on_startup.append(build_files_start)
+    async def build_files_view(request):
+        if request.query.get('measure'):
+            await manager.build_files.measure()
+        return web.json_response(manager.build_files.view())
+    async def build_files_settings(request):
+        manager.build_files.set_auto((await request.json()).get('auto'))
+        return web.json_response(manager.build_files.view())
+    async def build_files_clean(request):
+        data = await request.json()
+        return web.json_response(await manager.build_files.clean(data.get('level') or 'folders'))
+    async def build_files_decline(request):
+        manager.build_files.decline()
+        return web.json_response(manager.build_files.view())
+    app.router.add_get('/api/build-files', build_files_view)
+    app.router.add_put('/api/build-files', build_files_settings)
+    app.router.add_post('/api/build-files/clean', build_files_clean)
+    app.router.add_post('/api/build-files/decline', build_files_decline)
     app.router.add_get('/api/build-server', build_server_view)
     app.router.add_post('/api/build-server/preview', build_server_preview)
     app.router.add_post('/api/build-server/pair', build_server_pair)
@@ -5961,17 +6770,37 @@ def create_app(manager, development=False):
     app.on_cleanup.append(shutdown)
     app.router.add_get('/api/screens/{inbox}/inspect', inspector)
     app.router.add_post('/api/screens/{inbox}/update', update_screen)
+    app.router.add_post('/api/screens/{inbox}/update-everything', update_everything)
+    app.router.add_post('/api/screens/{inbox}/plugins/{plugin}/back', plugin_back)
     app.router.add_post('/api/updates/run', update_all)
     app.router.add_put('/api/updates', update_settings)
     app.router.add_put('/api/language', change_language)
     app.router.add_get('/api/firmware', firmware_status)
     app.router.add_post('/api/firmware/jobs', firmware_start)
     app.router.add_get('/api/firmware/builds/{build}/log', firmware_build_log)
+    app.router.add_post('/api/firmware/builds/{build}/cancel', firmware_build_cancel)
+    app.router.add_get('/api/firmware/logs', firmware_logs)
+    app.router.add_get('/api/firmware/logs/{key}', firmware_log_file)
     app.router.add_get('/api/firmware/profiles/{file}/override', firmware_override)
     app.router.add_put('/api/firmware/profiles/{file}/override', firmware_override_save)
     app.router.add_get('/api/firmware/profiles/{file}/download', firmware_download)
     app.router.add_get('/api/firmware/profiles/{file}/files', firmware_files)
     app.router.add_post('/api/firmware/profiles/{file}/flashed', firmware_flashed)
+    # Where to buy a recommended screen (shops.py): New screen's "No screen yet?", the photos through the app.
+    shop_list = shops.Shops()
+    async def shops_view(request):
+        return web.json_response({'shops': await shop_list.list()})
+    async def shop_photo(request):
+        found = await shop_list.photo(request.match_info['board'])
+        if found is None:
+            raise web.HTTPNotFound()
+        body, kind = found
+        return web.Response(body=body, content_type=kind, headers={'Cache-Control': 'private, max-age=86400'})
+    async def shops_close(app):
+        await shop_list.close()
+    app.on_cleanup.append(shops_close)
+    app.router.add_get('/api/shops', shops_view)
+    app.router.add_get('/api/shops/{board}/photo', shop_photo)
     app.router.add_get('/api/boards/known', board_known)
     app.router.add_post('/api/boards/replace', board_replace)
     app.router.add_delete('/api/firmware/profiles/{file}', firmware_forget)
@@ -5985,6 +6814,17 @@ def create_app(manager, development=False):
             await manager.plugins.refresh_likes()
             return web.json_response(manager.plugins.payload(REQUEST_LANGUAGE.get()))
 
+        async def plugins_answer_suggested(request):
+            """The card above a screen that suggests a plugin for its board's hardware: {"plugin": id, "yes": bool}."""
+            data = await request.json()
+            if not isinstance(data, dict) or not isinstance(data.get('plugin'), str) or type(data.get('yes')) is not bool:
+                raise ValueError(t('addon.errors.plugins.request'))
+            result = await manager.plugins.answer_suggestion(request.match_info['inbox'], data['plugin'], data['yes'])
+            manager.notify()
+            return web.json_response(result)
+        async def plugins_suggested_for_board(request):
+            """New screen's Plugins step: what is suggested for the board chosen in its first step."""
+            return web.json_response({'plugins': manager.plugins.suggest_for_board(request.match_info['board'])})
         async def plugins_apply(request):
             result = await manager.plugins.apply(request.match_info['inbox'], await request.json())
             manager.notify()
@@ -6028,6 +6868,8 @@ def create_app(manager, development=False):
 
         app.router.add_get('/api/plugins', plugins_list)
         app.router.add_post('/api/screens/{inbox}/plugins', plugins_apply)
+        app.router.add_post('/api/screens/{inbox}/plugins/suggested', plugins_answer_suggested)
+        app.router.add_get('/api/boards/{board}/plugins/suggested', plugins_suggested_for_board)
         app.router.add_get('/api/screens/{inbox}/plugins/file', plugins_file)
         app.router.add_put('/api/plugins/{plugin}/secrets/{input}', plugins_secret)
         app.router.add_post('/api/plugins/{plugin}/choices/{fetch}', plugins_choices)
@@ -6067,13 +6909,16 @@ def create_app(manager, development=False):
 
         async def plugins_counting_start(app):
             manager.plugins.counting_task = asyncio.create_task(manager.plugins.counting())
+            # A plugin build the app restarted during starts once more by itself (Plugins.settle, docs/BUILDS.md).
+            manager.plugins.resume_task = asyncio.create_task(manager.plugins.resume_after_start())
 
         async def plugins_counting_stop(app):
-            task = getattr(manager.plugins, 'counting_task', None)
-            if task and not task.done():
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await task
+            for name in ('counting_task', 'resume_task'):
+                task = getattr(manager.plugins, name, None)
+                if task and not task.done():
+                    task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await task
         app.on_startup.append(plugins_counting_start)
         app.on_cleanup.append(plugins_counting_stop)
 
@@ -6092,6 +6937,27 @@ def create_app(manager, development=False):
                 raise web.HTTPNotFound()
             return web.Response(body=body, content_type='image/png')
         app.router.add_get('/api/plugins/{plugin}/image', plugins_image)
+
+        async def plugins_modules(request):
+            # The plugins of a screen whose own code the preview of this number can load (plugin_module.py).
+            return web.json_response(await manager.plugins.modules_on(request.query.get('screen'), request.query.get('abi')))
+        app.router.add_get('/api/plugins/modules', plugins_modules)
+
+        async def plugins_module(request):
+            body = await manager.plugins.module(request.match_info['plugin'], request.query.get('abi'), request.query.get('screen'))
+            if body is None:
+                raise web.HTTPNotFound()
+            return web.Response(body=body, content_type='application/wasm')
+        app.router.add_get('/api/plugins/{plugin}/module', plugins_module)
+
+        async def plugins_readme_image(request):
+            # A picture of a plugin's README (a relative path in it), served by the app for the same reason as store.png.
+            found = await manager.plugins.readme_image(request.match_info['plugin'], request.match_info['path'])
+            if found is None:
+                raise web.HTTPNotFound()
+            body, media = found
+            return web.Response(body=body, content_type=media)
+        app.router.add_get('/api/plugins/{plugin}/readme/{path:.+}', plugins_readme_image)
 
         async def plugins_link(request):
             data = await request.json()
@@ -6315,6 +7181,18 @@ def create_app(manager, development=False):
     app.router.add_post('/api/screens/{inbox}/calibrate', calibrate)
     app.router.add_post('/api/alerts/test', test_alert)
     app.router.add_post('/api/doorbell/test', test_doorbell)
+    app.router.add_get('/api/alarms', alarms_view)
+    app.router.add_put('/api/alarms', alarms_change)
+    app.router.add_post('/api/screens/{inbox}/steps', steps_ask)
+    app.router.add_post('/api/screens/{inbox}/steps/{step}', step_answer)
+    app.router.add_get('/api/chips/{chip}/firmware', chip_firmware)
+    app.router.add_get('/api/sounds', sounds_view)
+    app.router.add_post('/api/sounds', sound_add)
+    app.router.add_put('/api/sounds/choice', sound_choose)
+    app.router.add_put('/api/sounds/volume', sound_volume)
+    app.router.add_post('/api/sounds/test', sound_test)
+    app.router.add_get(r'/api/sounds/{sound:[a-z0-9-]{1,40}}.wav', sound_file)
+    app.router.add_delete(r'/api/sounds/{sound:[a-z0-9-]{1,40}}', sound_remove)
     app.router.add_get('/api/automations', list_automations)
     app.router.add_post('/api/automations', save_automation)
     app.router.add_delete('/api/automations/{id}', delete_automation)
@@ -6329,6 +7207,7 @@ def create_app(manager, development=False):
     app.router.add_get('/api/claude-skill.zip', download_claude_skill)
     app.router.add_post('/api/video', install_video)
     app.router.add_post('/api/video/restart', restart_for_video)
+    app.router.add_get('/api/video.zip', download_video)
     app.router.add_get('/api/events', events)
     app.router.add_put('/api/screens/{inbox}', save)
     app.router.add_post('/api/screens/{inbox}/import', import_document)
@@ -6390,14 +7269,14 @@ async def main():
         await runner.setup()
         await web.TCPSite(runner, '127.0.0.1' if development else '0.0.0.0', 8099).start()
         # Camera images for the screens: their own port on the LAN, not the ingress page (docs/CAMERA.md).
-        cameras = web.AppRunner(picture_links.web_app(manager.links, manager.live, manager.talks), access_log=None)
+        cameras = web.AppRunner(picture_links.web_app(manager.links, manager.live, manager.talks, manager.files), access_log=None)
         await cameras.setup()
         # A port another program holds turns camera images off, and nothing else.
         await picture_links.open_port(cameras)
         try:
-            await asyncio.gather(ha.run(), manager.run(), manager.history_loop(), manager.updates.run(),
-                                 manager.alert_loop(), manager.doorbell_loop(), manager.call_loop(), manager.tile_loop(), manager.card_history_loop(), manager.camera_loop(), manager.card_options_loop(), manager.calendar_loop(), manager.todo_loop(),
-                                 manager.media_loop(), manager.pairing_loop(), manager.photo_loop(), manager.video_loop(),
+            await asyncio.gather(ha.run(), manager.run(), manager.history_loop(), manager.updates.run(), manager.update_notice.run(),
+                                 manager.alert_loop(), manager.doorbell_loop(), manager.call_loop(), manager.tile_loop(), manager.card_history_loop(), manager.energy_loop(), manager.camera_loop(), manager.card_options_loop(), manager.calendar_loop(), manager.todo_loop(),
+                                 manager.media_loop(), manager.pairing_loop(), manager.photo_loop(), manager.video_loop(), manager.debug_sensor_loop(),
                                  *([manager.plugins.loop(), manager.plugin_loop()] if core.plugins_enabled() else []))
         finally:
             await cameras.cleanup()

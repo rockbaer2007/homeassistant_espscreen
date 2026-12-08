@@ -21,6 +21,7 @@
 // TR-2M2KX9, 2026-10-27). So an ask of the encoder's own caps (internal, cache aligned) larger than all internal RAM
 // is counted apart, as one that fell back to PSRAM; should PSRAM fail it too, that second ask is a failure as any
 // other.
+// Its test: tests/test_heap_watch.cpp.
 #pragma once
 #include <cstdint>
 
@@ -50,10 +51,6 @@ struct LowWater {
 void setup();
 // Every turn of the main loop: the lowest and the failures since the last turn, logged.
 void tick(uint32_t now);
-// How many allocations from PSRAM found no room since boot (any task): what gives memory up first looks at this
-// (page_pictures.h), so no one polls a heap for it.
-uint32_t psram_refused();
-uint32_t psram_refused_bytes();  // the size of the last of them
 // With the config dump: the previous boot's record, and this boot's so far.
 void dump();
 

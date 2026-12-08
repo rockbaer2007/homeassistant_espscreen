@@ -7,13 +7,17 @@ event without it, arming at once); web/tests/layout.spec.ts the editor's colours
 and the rules that keep a code private.
 """
 from firmware_sources import firmware_domains, runtime_source
+import json
+import tempfile
 import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'screen_manager/app'))
+import alarm_screens  # noqa: E402
 import core  # noqa: E402
+import page_delivery  # noqa: E402
 import header_bar  # noqa: E402
 
 TILES = runtime_source()
@@ -69,6 +73,28 @@ class TheApp(unittest.TestCase):
         self.assertEqual(message['a'], {'code_format': 'number', 'code_arm_required': False, 'changed_by': 'Sam',
                                         'supported_features': 63})
 
+    def test_why_alarmo_did_nothing_reaches_the_screen(self):
+        states = {'binary_sensor.door': {'state': 'on', 'attributes': {'friendly_name': 'Front door'}}}
+        said = lambda **body: alarm_screens.refusal({'entity_id': 'alarm_control_panel.house', **body}, states, now=1000.5)
+        self.assertEqual(said(reason='invalid_code', command='disarm'),
+                         ('alarm_control_panel.house', {'af': [1000500, 'code', ''], 'until': 1015.5}))
+        self.assertEqual(said(reason='open_sensors', sensors=['binary_sensor.door', 'binary_sensor.window'])[1]['af'],
+                         [1000500, 'open', 'Front door, binary_sensor.window'])
+        self.assertLessEqual(len(said(reason='open_sensors', sensors=['binary_sensor.' + 'é' * 60])[1]['af'][2].encode()), 48)
+        self.assertIsNone(said(reason='not_allowed'))
+        self.assertIsNone(alarm_screens.refusal({'entity_id': 'light.hall', 'reason': 'invalid_code'}, states))
+
+    def test_a_panel_at_rest_does_not_say_whether_it_asks_a_code(self):
+        # Alarmo reports no code_format while it is disarmed and arming needs no code, and one once it is armed.
+        self.assertTrue(alarm_screens.asks_code({'state': 'disarmed', 'attributes': {'code_format': None}}))
+        self.assertTrue(alarm_screens.asks_code({'state': 'armed_away', 'attributes': {'code_format': 'number'}}))
+        self.assertFalse(alarm_screens.asks_code({'state': 'armed_away', 'attributes': {}}))
+
+    def test_memory_never_costs_a_screen_the_keypad(self):
+        receiver = (ROOT / 'components/smart_display/page_receiver.cpp').read_text()
+        self.assertIn('const bool lean = short_now && !tile.coded();', receiver)
+        self.assertIn('model.tiles[i].extra_ptr() && !model.tiles[i].coded()', TILES)
+
     def test_a_delay_counts_down_where_the_integration_reports_it(self):
         state = {'state': 'arming', 'attributes': {'delay': 30}, 'last_changed': '2026-09-26T10:00:00+00:00'}
         self.assertEqual(core.alarm_extras(state, None), {'ae': 1790416830, 'ad': 30})
@@ -85,3 +111,73 @@ class TheApp(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class AlarmScreens(unittest.TestCase):
+    """What the screens do when an alarm goes off, set once per alarm on the Events page (alarm_screens.py,
+    docs/ALARM_PANEL.md): which screens open the keypad by themselves, and after how many digits the code sends itself.
+    Home Assistant reports no length of a code (only code_format), so the person says it, once for the alarm."""
+
+    STATES = {'alarm_control_panel.house': {'state': 'disarmed', 'attributes': {'friendly_name': 'House', 'code_format': 'number'}},
+              'alarm_control_panel.shed': {'state': 'disarmed', 'attributes': {}}, 'light.hall': {'state': 'on', 'attributes': {}}}
+
+    def store(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        return alarm_screens.AlarmScreens(folder.name), folder.name
+
+    def test_every_screen_and_the_ok_key_by_default_and_nothing_stored(self):
+        store, folder = self.store()
+        self.assertEqual(store.choice('alarm_control_panel.house'), {'screens': 'all', 'send_after': 'off'})
+        self.assertTrue(store.wakes('alarm_control_panel.house', 'any-screen'))
+        self.assertEqual(store.options('alarm_control_panel.house', 'any-screen'), {})
+        self.assertEqual(store.set('alarm_control_panel.house', 'all', 'off'), {'screens': 'all', 'send_after': 'off'})
+        self.assertEqual(json.loads((Path(folder) / 'alarm_screens.json').read_text())['alarms'], {})
+
+    def test_a_choice_is_kept_and_read_again(self):
+        store, folder = self.store()
+        store.set('alarm_control_panel.house', ['kitchen', 'hall'], '6')
+        again = alarm_screens.AlarmScreens(folder)
+        self.assertEqual(again.choice('alarm_control_panel.house'), {'screens': ['hall', 'kitchen'], 'send_after': '6'})
+        self.assertEqual(again.options('alarm_control_panel.house', 'hall'), {'send_after': '6'})
+        self.assertEqual(again.options('alarm_control_panel.house', 'bedroom'), {'send_after': '6', 'alarm_wake': 'off'})
+        for bad in (('light.hall', 'all', 'off'), ('alarm_control_panel.house', 'some', 'off'), ('alarm_control_panel.house', 'all', '3'),
+                    ('alarm_control_panel.house', 'all', '10'), ('alarm_control_panel.house', [''], 'off')):
+            with self.assertRaises(ValueError):
+                again.set(*bad)
+        self.assertEqual(list(alarm_screens.SEND_AFTER), ['off', '4', '5', '6', '7', '8'])
+
+    def test_a_screen_gets_a_tile_without_a_cell_for_an_alarm_it_has_on_no_tile(self):
+        store, _ = self.store()
+        store.set('alarm_control_panel.shed', ['hall'], '4')
+        placed = [{'entity': 'alarm_control_panel.house', 'slot': 0, 'options': {}}]
+        self.assertEqual(store.tiles('hall', self.STATES, placed),
+                         [{'entity': 'alarm_control_panel.shed', 'name': '', 'bar': True, 'options': {'send_after': '4'}}])
+        self.assertEqual(store.tiles('kitchen', self.STATES, placed), [], 'the kitchen does not wake for the shed and has the house on a tile')
+        self.assertEqual(store.with_options(placed[0], 'kitchen'), placed[0], 'the house keeps its defaults')
+        self.assertEqual(store.with_options({'entity': 'light.hall', 'options': {}}, 'hall'), {'entity': 'light.hall', 'options': {}})
+
+    def test_the_tiles_count_in_the_screens_memory(self):
+        memory = {'tile': 100, 'extra': 50, 'psram': True, 'bar_cards': True, 'alarms': ['alarm_control_panel.house', 'alarm_control_panel.shed']}
+        tiles = [{'entity': 'alarm_control_panel.house', 'slot': 0, 'options': {}}]
+        with_alarm = core.layout_cost(tiles, memory)
+        self.assertEqual(with_alarm - core.layout_cost(tiles, {**memory, 'alarms': []}), core.tile_cost({'entity': 'alarm_control_panel.shed'}, memory),
+                         'only the alarm on no tile costs a tile')
+        self.assertEqual(core.layout_cost(tiles, {**memory, 'bar_cards': False}), core.layout_cost(tiles, {**memory, 'bar_cards': False, 'alarms': []}),
+                         'a screen that takes no tiles without a cell gets none')
+
+    def test_a_layout_saved_with_the_choice_on_its_tile_loads_without_it(self):
+        layout = {'title': 'Home', 'tiles': [{'entity': 'alarm_control_panel.house', 'slot': 0, 'options': {'send_after': '4'}}]}
+        self.assertEqual(core.validate_layout(layout)['tiles'][0].get('options', {}), {})
+
+    def test_the_screen_gets_the_choice_with_the_tile(self):
+        message = core.state_message(0, {'entity': 'alarm_control_panel.house', 'name': '', 'options': {'send_after': '6', 'alarm_wake': 'off'}}, self.STATES)
+        self.assertEqual((message['o']['send_after'], message['o']['alarm_wake']), ('6', 'off'))
+        # What the screen does with them is read from the real card in web/wasm/test_alarm_card.mjs, and the range of
+        # lengths it takes (4 to 8) is alarm_panel::send_after in tests/test_alarm_panel.cpp.
+
+    def test_a_change_gives_the_screen_its_tiles_again(self):
+        record = {'layout': {'pages': []}, 'sourceGrid': {'columns': 3, 'rows': 3}}
+        plain = page_delivery.configuration(record, {})
+        self.assertEqual(plain, page_delivery.configuration(record, {}, alarms=None))
+        self.assertNotEqual(plain, page_delivery.configuration(record, {}, alarms={'alarm_control_panel.house': {'send_after': '4'}}))

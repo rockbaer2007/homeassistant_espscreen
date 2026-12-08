@@ -159,6 +159,19 @@ void render(Widgets &w, const Tile &t, int width, int height) {
 // it showed, with calendar.create_event on the calendar the app named, the place and the title the card was given;
 // Home Assistant takes the times in its own zone. The key says Booking until the events come back with it. Anything else
 // on the card is the card's tap (its full screen). Returns whether the tap was a booking key's.
+bool part_at(const Widgets &w, const Tile &t, const lv_point_t &point, lv_area_t &area, int &radius) {
+  View *v = w.calendar;
+  auto *canvas = w.parts[0];
+  if (!v || !v->data || !canvas || !t.calendar_room) return false;
+  lv_area_t a;
+  lv_obj_get_coords(canvas, &a);
+  const int x = a.x1 + v->edge.left, y = a.y1 + v->edge.top;
+  const cc::Hit *hit = calendar_paint::hit(v->scene, point.x - x, point.y - y);
+  if (!hit || hit->kind != cc::HIT_BOOK) return false;
+  const cc::Hit s = calendar_paint::pressed_shape(v->scene, *hit, radius);
+  area = {x + s.x, y + s.y, x + s.x + s.w - 1, y + s.y + s.h - 1};
+  return true;
+}
 bool card_tap(Widgets &w, const Tile &t) {
   View *v = w.calendar;
   auto *canvas = w.parts[0];
@@ -185,12 +198,12 @@ bool card_tap(Widgets &w, const Tile &t) {
   using namespace rt;
   const std::string title = d.book_title.empty() ? tr(txt::calendar_booked) : d.book_title;
   esphome::api::HomeassistantActionRequest request;
-  request.service = esphome::StringRef("calendar.create_event");
+  request.service = api_text::of("calendar.create_event");
   request.data.init(d.book_place.empty() ? 4 : 5);
   auto field = [&](const char *key, const std::string &value) {
     esphome::api::HomeassistantServiceMap entry;
-    entry.key = esphome::StringRef(key);
-    entry.value = esphome::StringRef(value);
+    entry.key = api_text::of(key);
+    entry.value = api_text::of(value);
     request.data.push_back(entry);
   };
   field("entity_id", d.book_on);

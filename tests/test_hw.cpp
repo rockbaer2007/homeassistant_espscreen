@@ -29,20 +29,6 @@ int main() {
   moving.direct_glass = false;
   assert(!hw::resolve(moving).motion);
   assert(a.psram_bytes == 32u * 1024 * 1024 && a.internal_bytes == 768u * 1024);
-  // Page pictures are a screen with motion whose glass a long copy leaves in peace (a MIPI-DSI panel), with PSRAM to
-  // keep them in: never an RGB panel's glass, which nobody measured such a copy on, and never a lite screen.
-  hw::Facts pictured = full;
-  pictured.direct_glass = pictured.full_tier = pictured.steady_glass = true;
-  assert(hw::resolve(pictured).page_pictures);
-  pictured.steady_glass = false;
-  assert(hw::resolve(pictured).motion && !hw::resolve(pictured).page_pictures);
-  pictured.steady_glass = true;
-  pictured.full_tier = false;
-  assert(!hw::resolve(pictured).page_pictures);
-  pictured.full_tier = true;
-  pictured.psram_bytes = 0;
-  assert(!hw::resolve(pictured).page_pictures);
-
   // An S3 board with a speaker and no live video: no live tiles, whatever else it has.
   hw::Facts still = full;
   still.live_video = false;
@@ -57,6 +43,19 @@ int main() {
   hw::Facts mute = full;
   mute.speaker = false;
   assert(!hw::resolve(mute).echo_cancel);
+
+  // A still glass (glass_kind::still, a glass of ink) has no motion whatever else the build has, and its inks pass
+  // through for the hello. Motion follows the still answer, not the inks: a fast panel that keeps its picture would be
+  // inks and not still (docs/GLASS_KINDS.md, "The one fact"), and would keep its motion.
+  hw::Facts sheet = moving;
+  sheet.direct_glass = true;
+  sheet.inks = 2;
+  sheet.still = true;
+  const hw::Caps s = hw::resolve(sheet);
+  assert(s.inks == 2 && !s.motion);
+  sheet.still = false;
+  assert(hw::resolve(sheet).motion && hw::resolve(sheet).inks == 2);
+  assert(a.inks == 0);
 
   // Nothing at all: the host, the WASM preview, a CYD.
   static_assert(!hw::resolve(nothing).live_video && hw::resolve(nothing).live_tiles == 0, "a bare board streams nothing");

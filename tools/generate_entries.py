@@ -45,6 +45,10 @@ def describe(board):
 
 def package_entry(board):
     file = profiles.CATALOG[board]['file']
+    # The 5B hardware is maintained in the fork's test channel until upstream includes it.
+    repo = 'https://github.com/rockbaer2007/homeassistant_espscreen' if board == 'waveshare5b' else REPO
+    branch = 'test/waveshare5b-tessera' if board == 'waveshare5b' else 'main'
+    raw_repo = repo.replace('github.com/', 'raw.githubusercontent.com/')
     return f'''# ESP Screens - the package a {describe(board)} builds from over GitHub. Written by tools/generate_entries.py
 # from boards.yaml; do not edit.
 #
@@ -55,8 +59,8 @@ def package_entry(board):
 substitutions:
   # The branch the components and the fonts come from: main, or dev for a screen of the app's dev channel, which
   # writes GITHUB_REF into the screen's own YAML next to the `ref:` of this package (docs/RELEASING.md, "Testing dev").
-  GITHUB_REF: "main"
-  FONT_DIR: "https://raw.githubusercontent.com/MaxGramser/homeassistant_espscreen/${{GITHUB_REF}}/fonts"
+  GITHUB_REF: "{branch}"
+  FONT_DIR: "{raw_repo}/${{GITHUB_REF}}/fonts"
 
 packages:
   core: !include core.yaml
@@ -65,7 +69,7 @@ packages:
 external_components:
   - source:
       type: git
-      url: {REPO}.git
+      url: {repo}.git
       ref: ${{GITHUB_REF}}
       path: components
     refresh: 0s

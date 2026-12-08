@@ -52,7 +52,7 @@ inline ViewPicture camera;
 // refilled by an interrupt on this core every 0.34 ms: every picture that loaded shifted a frame on the glass.
 inline void picture_memory(const char *stage, const char *what, int pixels) {
 #ifdef USE_ESP32
-  ESP_LOGI("picture", "%s %s: %d px wants %d B; inside free=%u, psram free=%u", stage, what, pixels, pixels * 2,
+  ESP_LOGI("picture", "%s %s: %d px wants %d B; inside free=%u, psram free=%u", stage, what, pixels, (int) picture_store::bytes_of(pixels, 1),
            (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned) heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 #else
   (void) stage; (void) what; (void) pixels;
@@ -76,8 +76,12 @@ inline AlertParts alert_parts;
 // Whether the alert on screen has a second button (show_alert_choice, firmware 0.3.3+); alert_show sets it.
 inline bool alert_two_buttons = false;
 // A button in a key colour of its own (theme::KEY_SWATCHES), or back to its paint for 0.
-inline void alert_key(lv_obj_t *button, lv_obj_t *label, uint32_t key) {
+inline void alert_key(lv_obj_t *button, lv_obj_t *label, uint32_t key, bool quiet = false) {
   if (!button) return;
+  // The quieter key of two is the card's own paper on a glass of ink: a rim shows where a finger taps (theme::rim, which
+  // does nothing on a glass that is lit).
+  theme::rim(button, quiet);
+  // No colour of its own (theme::key_swatch gives none where it would be a raster under the key's word): its paint.
   if (!key) {
     lv_obj_remove_local_style_prop(button, LV_STYLE_BG_COLOR, LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_remove_local_style_prop(button, LV_STYLE_BG_COLOR, LV_PART_MAIN | LV_STATE_PRESSED);
@@ -163,17 +167,15 @@ inline void call_reports(std::function<void(const std::string &, const std::stri
   (void) report;
 #endif
 }
-template<class Speaker> inline void call_audio(Speaker *speaker, std::function<float()> volume_get, std::function<void(float)> volume_set,
-                                               std::function<bool()> ring_on, std::function<bool()> switch_on, float ring_top) {
+template<class Speaker> inline void call_audio(Speaker *speaker, std::function<bool()> ring_on, std::function<bool()> switch_on,
+                                               float ring_top) {
 #ifdef SD_MOD_CALL
   call::switch_on = std::move(switch_on);
   call::ring_top = ring_top;
   call::bind_speaker(speaker);
-  call::volume_get = std::move(volume_get);
-  call::volume_set = std::move(volume_set);
   call::ring_on = std::move(ring_on);
 #else
-  (void) speaker; (void) volume_get; (void) volume_set; (void) ring_on; (void) switch_on; (void) ring_top;
+  (void) speaker; (void) ring_on; (void) switch_on; (void) ring_top;
 #endif
 }
 // A board with an echo canceller hands it to a call (parts/es7210/aec.yaml): to work or to rest, and what its switch says.

@@ -1,8 +1,12 @@
 {
-  "firmware": "0.61.0",
+  "firmware": "0.73.0",
   "profiles": [
     {
       "dpi": 118,
+      "look": "standard"
+    },
+    {
+      "dpi": 124,
       "look": "standard"
     },
     {
@@ -54,7 +58,7 @@
       "look": "standard"
     },
     {
-      "dpi": 237,
+      "dpi": 235,
       "look": "standard"
     },
     {
@@ -69,5 +73,6 @@
       "dpi": 294,
       "look": "standard"
     }
-  ]
+  ],
+  "plugin_abi": "d377f95b250f0734"
 }
