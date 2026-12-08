@@ -19,3 +19,7 @@ New 5B installation YAML selects this fork and `test/waveshare5b-tessera`. Its p
 Existing screen YAML, API keys, Wi-Fi secrets, local overrides and saved editor data are not migrated or replaced by this source update. A 5B profile previously using `refs/pull/421/head` continues to use that old source until explicitly changed. To opt in, back up that profile and change its display package URL to `https://github.com/rockbaer2007/homeassistant_espscreen`, its `ref` to `test/waveshare5b-tessera`, and its `GITHUB_REF` substitution to the same branch. Retain all other values and local includes.
 
 Updating Screen Manager does not itself flash a physical display. Local/source and generated-preview checks cannot replace a physical 5B firmware test.
+
+## Source update checks
+
+The update passes 40 scoped Python tests on Linux for package sources, board metadata and channel handling, plus entry/catalogue generation checks and ESPHome configuration validation. Locally, 21 focused tests pass and ESPHome 2026.11.1 successfully generates the 5B firmware's C++ sources. These checks use synthetic credentials and do not connect to Home Assistant or flash hardware.
