@@ -108,7 +108,8 @@ class Channel(unittest.TestCase):
             if not isinstance(entry, dict) or 'external_components' not in entry:
                 continue
             with self.subTest(path.name):
-                self.assertEqual(entry['substitutions']['GITHUB_REF'], 'main')
+                expected = core.WAVESHARE5B_REF if path.name == 'waveshare5b.yaml' else 'main'
+                self.assertEqual(entry['substitutions']['GITHUB_REF'], expected)
                 self.assertEqual({source['source']['ref'] for source in entry['external_components']}, {'${GITHUB_REF}'})
                 if 'FONT_DIR' in entry['substitutions']:
                     self.assertIn('/${GITHUB_REF}/fonts', entry['substitutions']['FONT_DIR'])
@@ -227,6 +228,9 @@ class Release(unittest.TestCase):
         # tools/release.py publish tags its config.yaml version, the version the Supervisor reports, as the app asks.
         version = yaml.safe_load((ROOT / 'screen_manager/config.yaml').read_text())['version']
         core.set_version(version)
+        if '-5b.' in version:
+            self.assertIsNone(core.release_ref(), 'the fork test version is not an upstream release tag')
+            return
         self.assertRegex(core.release_ref(), core.RELEASE_TAG)
         self.assertEqual(core.release_ref(), release_tool().tag_of(version))
 

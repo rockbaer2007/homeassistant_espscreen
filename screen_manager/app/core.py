@@ -113,6 +113,8 @@ FULL_PAGE_MIN_FIRMWARE = (0, 2, 62)
 TWENTY_TILES_MIN_FIRMWARE = (0, 2, 7)
 FIRST_MAX_TILES = 10
 REPO = 'https://github.com/MaxGramser/homeassistant_espscreen'
+WAVESHARE5B_REPO = 'https://github.com/rockbaer2007/homeassistant_espscreen'
+WAVESHARE5B_REF = 'test/waveshare5b-tessera'
 # The branch a screen's YAML builds its board package from. Which boards there are is boards.json's (BOARD_KEYS).
 REF = 'main'
 # The app's channel (docs/RELEASING.md, "Testing dev"): the branch of this repository the app was added from. The
@@ -3334,8 +3336,8 @@ def installation_yaml(data):
     # The components and fonts come from the branch the board package does (packages/<key>.yaml), main unless the app
     # runs in another channel.
     # This test app can build the 5B before its board package reaches a release.
-    package_ref = 'test/waveshare5b-tessera' if board == 'waveshare5b' else ref()
-    package_repo = 'https://github.com/rockbaer2007/homeassistant_espscreen' if board == 'waveshare5b' else REPO
+    package_ref = WAVESHARE5B_REF if board == 'waveshare5b' else ref()
+    package_repo = WAVESHARE5B_REPO if board == 'waveshare5b' else REPO
     branch_line = f'  GITHUB_REF: {quote(package_ref)}\n' if package_ref != REF else ''
     # An OTA password, not yet `ota: encryption:` with the api key: ESPHome before 2026.9 refuses that, and the owner's
     # ESPHome Device Builder may still be older (docs/RELEASING.md, "ESPHome versions").

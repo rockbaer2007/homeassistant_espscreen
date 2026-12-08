@@ -7,6 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'screen_manager/app'))
 import core
+from firmware import profile_meta, screen_package
 import generate_entries
 
 
@@ -21,6 +22,13 @@ class WaveshareChannel(unittest.TestCase):
         self.assertIn('https://raw.githubusercontent.com/rockbaer2007/homeassistant_espscreen/${GITHUB_REF}/fonts', package)
         self.assertIn('GITHUB_REF: "test/waveshare5b-tessera"', package)
         self.assertNotIn('refs/pull/421', text + package)
+        meta = profile_meta(text)
+        self.assertTrue(meta['screen'])
+        self.assertEqual(meta['package'], 'packages/waveshare5b.yaml')
+
+    def test_unrelated_forks_are_not_recognised_as_5b_profiles(self):
+        self.assertFalse(screen_package({'url': core.WAVESHARE5B_REPO, 'files': ['packages/cyd.yaml']}))
+        self.assertFalse(screen_package({'url': core.WAVESHARE5B_REPO + '-unrelated', 'files': ['packages/waveshare5b.yaml']}))
 
     def test_other_boards_keep_the_upstream_source(self):
         text = core.installation_yaml({'board': 'cyd', 'name': 'test-cyd', 'friendly_name': 'Test CYD'})

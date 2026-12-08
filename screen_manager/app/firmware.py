@@ -22,6 +22,7 @@ import build_memory
 import build_server
 import chip_revision
 from core import BOARD_KEYS, REF, REPO, SHAPES, channel, hotspot_name, inks_at_first, installation_yaml, old_hotspot_name, our_ref, ref
+from core import WAVESHARE5B_REPO
 from i18n import t
 
 LOG = logging.getLogger('screen_manager')
@@ -76,6 +77,19 @@ class LenientLoader(yaml.CSafeLoader if getattr(yaml, '__with_libyaml__', False)
     """Reads profile metadata without resolving !secret or !include."""
 LenientLoader.add_multi_constructor('!', lambda loader, suffix, node: None)
 
+def screen_package(entry):
+    """Recognise the fork's 5B profile without opting other forks into automatic source changes."""
+    if not isinstance(entry, dict):
+        return False
+    url = str(entry.get('url', ''))
+    files = entry.get('files')
+    files = files if isinstance(files, list) else [files]
+    fork_url = url.rstrip('/')
+    if fork_url.endswith('.git'):
+        fork_url = fork_url[:-4]
+    return REPO in url or (fork_url == WAVESHARE5B_REPO and files == ['packages/waveshare5b.yaml'])
+
+
 def profile_meta(text):
     """{'node', 'friendly'} from profile YAML, or None when it has no esphome block."""
     data = yaml.load(text, Loader=LenientLoader)
@@ -89,12 +103,12 @@ def profile_meta(text):
         return value if isinstance(value, str) else None
     # 'screen': the profile pulls this project's board package, so it is one of ours (not any ESPHome device).
     packages = data.get('packages') if isinstance(data.get('packages'), dict) else {}
-    ours = any(isinstance(entry, dict) and REPO in str(entry.get('url', '')) for entry in packages.values())
+    ours = any(screen_package(entry) for entry in packages.values())
     # The board package the profile builds from ("packages/guition.yaml"): what the screen looks like follows
     # from it (core.SHAPES), so the editor draws the right screen before it has ever been flashed.
     package = None
     for entry in packages.values():
-        if isinstance(entry, dict) and REPO in str(entry.get('url', '')):
+        if screen_package(entry):
             files = entry.get('files')
             first = files[0] if isinstance(files, list) and files else files
             if isinstance(first, str):
