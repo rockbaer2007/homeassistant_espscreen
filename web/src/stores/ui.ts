@@ -101,6 +101,8 @@ export const useUiStore = defineStore("ui", () => {
   const pagesSheet = ref(false);
   const previewOpen = ref(false);
   const pageWizardOpen = ref(false);
+  // The first layout's dialog (components/AutoLayoutDialog.vue, docs/AUTO_LAYOUT.md).
+  const autoLayoutOpen = ref(false);
 
   // ---- The phone (app 0.4.40) ----
   // A page as narrow as a phone gets the editor of everyday changes: the screen itself, one button to add a tile, a tile's
@@ -129,8 +131,28 @@ export const useUiStore = defineStore("ui", () => {
   // this store needs no screen store (which needs this one).
   let mainView: () => RouteLocationRaw = () => "/";
   function setMainView(view: () => RouteLocationRaw) { mainView = view; }
-  function go(target: Route) {
-    return router.push(target === "" ? mainView() : `/${target.slice(1)}`);
+  // `replace`: in place of the entry the browser has (Layoutbot's Yes on its way through other screens), so Back goes where
+  // the person was before, never to a screen only passed through.
+  function go(target: Route, { replace = false } = {}) {
+    const to = target === "" ? withChat(mainView()) : `/${target.slice(1)}`;
+    return replace ? router.replace(to) : router.push(to);
+  }
+  // Layoutbot's chat (docs/LAYOUTBOT.md): open while the address says so, `#/screens/<id>?chat=layoutbot`, so Back closes
+  // it and a reload opens it again. It stays open while the main view moves to another screen (go(""), as its Yes does on
+  // its way through the screens and home again), and closes with the screen (the overview, a page of the app).
+  const chatOpen = computed(() => current.value.name === "screen" && current.value.query.chat === "layoutbot");
+  function withChat(view: RouteLocationRaw): RouteLocationRaw {
+    return chatOpen.value && typeof view === "object" && "name" in view && view.name === "screen" ? { ...view, query: { chat: "layoutbot" } } : view;
+  }
+  function openChat(open: boolean) {
+    const here = current.value;
+    if (open === chatOpen.value || here.name !== "screen") return;
+    const { chat: _, ...query } = here.query;
+    if (open) return router.push({ name: "screen", params: here.params, query: { ...query, chat: "layoutbot" } });
+    // Closed the way it was opened where it can be (Back, the history the address bar walks), else in place.
+    const back = (window.history.state as { back?: string | null } | null)?.back;
+    const without = router.resolve({ name: "screen", params: here.params, query }).fullPath;
+    return back === without ? router.back() : router.replace({ name: "screen", params: here.params, query });
   }
   // The screen whose Override YAML is open (#/override/<profile>): the profile is in the address, so a reload keeps it.
   const overrideProfile = computed(() => current.value.name === "override" ? (String(current.value.params.profile || "") || null) : null);
@@ -183,9 +205,9 @@ export const useUiStore = defineStore("ui", () => {
 
   return {
     notice, toast, dismissToast, copyText, openIntegrations,
-    tab, menuOpen, palette, addSheet, pagesSheet, previewOpen, pageWizardOpen,
+    tab, menuOpen, palette, addSheet, pagesSheet, previewOpen, pageWizardOpen, autoLayoutOpen,
     narrowPhone, fullEditor, phone, setFullEditor, sideOpen,
-    route, go, setMainView, overrideProfile, openOverride, reportScreen, openReport, iconsScreen, openIcons, eventsKind, openEvents,
+    route, go, setMainView, chatOpen, openChat, overrideProfile, openOverride, reportScreen, openReport, iconsScreen, openIcons, eventsKind, openEvents,
     libraryOpen, filter, search, room, hidePlaced, growTip, growTips,
     now, fontsVersion, start,
   };

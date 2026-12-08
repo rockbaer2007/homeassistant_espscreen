@@ -299,6 +299,10 @@ FIRMWARE_MAX_BAR_ITEMS = 6
 # layout made for a board with more pages still loads whatever is connected, and a save is held to the screen's own.
 STORE_MAX_PAGES = 32
 STORE_MAX_TILES = 1024
+# A page holds at most this many sections (docs/PAGES.md "Sections"), and a screen that draws them names this feature in
+# its hello (firmware module sections, the full tier only).
+STORE_MAX_SECTIONS = 16
+SECTIONS_FEATURE = 'sections'
 STORE_MAX_BAR_ITEMS = 16
 
 class Grid:
@@ -869,12 +873,14 @@ def tile_cost(tile, memory):
     return cost
 
 def page_cost(page, memory):
-    """What one page of a pages-v2 document takes inside the screen's chip: the catalogue's price of a page (its title)
-    and of each item of its top bar that shows an entity (its text), and on a board without PSRAM the page's own record,
-    whose size the screen gave (`page`). The screen counts its text and moment items, which are the entity items."""
+    """What one page of a pages-v2 document takes inside the screen's chip: the catalogue's price of a page (its title),
+    of each item of its top bar that shows an entity (its text) and, on a screen that draws sections (memory `sections`,
+    its hello), of each of its sections; and on a board without PSRAM the page's own record, whose size the screen gave
+    (`page`). The screen counts its text and moment items, which are the entity items, and the sections it was given."""
     entities = sum(1 for item in page.get('topbar', {}).get('trailing', []) if isinstance(item, dict) and item.get('type') == 'entity')
+    sections = len(page.get('sections') or []) if memory.get('sections') else 0
     return (catalogue.CHOICE_MEMORY['page'] + entities * catalogue.CHOICE_MEMORY['bar_text']
-            + (0 if memory['psram'] else memory.get('page', 0)))
+            + sections * catalogue.CHOICE_MEMORY['section'] + (0 if memory['psram'] else memory.get('page', 0)))
 
 def layout_cost(tiles, memory, pages=()):
     """What `tiles` (a flat layout's, the keys of a bedside clock included) and the document's `pages` take together
@@ -1109,7 +1115,7 @@ PLUGIN_TILE = re.compile(r'^plugin:([a-z][a-z0-9_]{0,31})\.([a-z][a-z0-9_]{0,31}
 # What a plugin tile may carry: its size, colour, icon, whether a tap reaches it, and its own options (`plugin`, the
 # manifest's options; checked against the manifest where the screen is known, plugins.check_tile).
 PLUGIN_TILE_OPTIONS = {'size', 'background', 'icon', 'tap', 'plugin', 'plugin_entity'}
-PLUGIN_OPTION_MAX = 12
+PLUGIN_OPTION_MAX = 24      # plugin API 0.26 (plugin_manifest.MAX_OPTIONS, the editor's PLUGIN_OPTION_MAX); twelve before
 PLUGIN_TEXT_MAX = 64
 # A list option's values (plugin API 0.12), and what a tile's options take together as JSON (plugin_manifest's
 # MAX_MULTIPLE and OPTIONS_BYTES, the editor's PLUGIN_OPTIONS_BYTES; a test keeps them equal).
@@ -1145,9 +1151,10 @@ def _plugin_pick(value):
 
 
 def plugin_options(value):
-    """A plugin tile's own options in their stored shape: at most 12, each a short text, a number, true/false, a pick
+    """A plugin tile's own options in their stored shape: at most 24, each a short text, a number, true/false, a pick
     {value, label}, or a list of up to 16 texts or picks (plugin API 0.12), together at most PLUGIN_OPTIONS_BYTES of
-    JSON. Whether a value fits its option is the manifest's (plugin_manifest.option_value)."""
+    JSON. A number that may stay empty (0.26, `optional`) is kept as no key at all. Whether a value fits its option is
+    the manifest's (plugin_manifest.option_value)."""
     if not isinstance(value, dict) or len(value) > PLUGIN_OPTION_MAX:
         return False
     for key, item in value.items():
