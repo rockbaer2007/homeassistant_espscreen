@@ -298,8 +298,12 @@ class Release(unittest.TestCase):
         # tools/release.py publish run with git, gh and the checks faked: main and the tag go in one atomic push, never
         # the tag alone, and a push that fails takes the local tag away again so the next try is not refused for it.
         release = release_tool()
-        version = yaml.safe_load((ROOT / 'screen_manager/config.yaml').read_text())['version']
-        texts = {release.CONFIG: release.with_name((ROOT / release.CONFIG).read_text(), dev=False),
+        # Exercise upstream's release tool with a stable-version fixture, even on the fork's test channel.
+        config = (ROOT / release.CONFIG).read_text()
+        current = yaml.safe_load(config)['version']
+        version = current.split('-5b.')[0]
+        config = config.replace(f'version: "{current}"', f'version: "{version}"')
+        texts = {release.CONFIG: release.with_name(config, dev=False),
                  release.CHANGELOG: f'## {version} (firmware 0.99.0)\n\n- A fix.\n'}
         head, tag = 'a' * 40, release.tag_of(version)
         for fails in (False, True):
