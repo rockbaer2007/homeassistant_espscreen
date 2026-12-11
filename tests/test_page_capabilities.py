@@ -141,4 +141,3 @@ class OfflineSaves(unittest.TestCase):
             for kind in ('text', 'todo', 'call'):
                 self.assertTrue(texts['addon']['errors']['layout'].get(f'{kind}_not_built'), f'{path.name}: {kind}_not_built')
             self.assertTrue(texts['addon']['status'].get('not_built'), f'{path.name}: status.not_built')
-
