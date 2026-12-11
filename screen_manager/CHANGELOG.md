@@ -60,6 +60,11 @@
 - **Download saves only real firmware.** Download in New screen and in Firmware & USB saved whatever the app answered, so when the firmware was not ready the file held a short error message, and ESPHome Web wrote that onto the screen, which then kept restarting with "invalid header". The page now checks that the file is a whole firmware for the chip before it saves it, and otherwise says why. Installing from this browser checks the same before it writes anything.
 - **Smoother graphs.** A sensor's graph on a tile is now a smooth illustration of its trend: one gentle line, no more small steps or a bump before a drop, over one even, light colour instead of a fade that showed as stripes and bands on dark cards. On screens with PSRAM it is drawn between pixels, so the line has no edges at all; the CYD draws the same shape with its own line. The graph still fades in and out at its sides, now without the dark edge it had there, and so does a long name that rolls by. The graph in a tile's card still goes through every value as it was measured. A screen update brings it.
 
+## 0.4.116-5b.1 (firmware 0.73.0, Waveshare 5B test channel)
+
+- Retain the Waveshare ESP32-S3-Touch-LCD-5B profile, protected CH422G backlight, standby settings and 50% LVGL buffer.
+- Route new 5B installation profiles, components and fonts through the fork's test branch, preserving existing YAML and settings.
+
 ## 0.4.116 (firmware 0.73.0)
 
 - **Screen updates build again.** Since 0.4.114 a screen's update could stop at its first build on a machine with "Failed to download from all mirrors ... size mismatch". The list of ESP-IDF's Python packages the app pins is now downloaded from the app's GitHub release, which hands it over as it is. Update the app, then the screen's Update. GitHub #543.
