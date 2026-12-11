@@ -5,8 +5,8 @@ The original project provides Tessera's firmware, editor and Screen Manager. Thi
 
 ## Current base
 
-- Screen Manager: **0.4.116-5b.1**, based on upstream dev commit `040588e9f58e6a3f02f84dc97984d38c7dc0f27a`.
-- Firmware: **0.73.0**.
+- Screen Manager: **0.4.121-5b.1**, based on upstream dev commit `8a2e7b3873c057ceba5617bf48a237f141c410c1`, including the upstream 0.4.121 release and subsequent development fixes.
+- Firmware: **0.75.0**.
 - Channel: [`test/waveshare5b-tessera`](https://github.com/rockbaer2007/homeassistant_espscreen/tree/test/waveshare5b-tessera).
 - ESPHome build version: **2026.11.1**, as pinned by upstream.
 
@@ -22,4 +22,4 @@ Updating Screen Manager does not itself flash a physical display. Local/source a
 
 ## Source update checks
 
-The update passes 40 scoped Python tests on Linux for package sources, board metadata and channel handling, plus entry/catalogue generation checks and ESPHome configuration validation. Locally, 21 focused tests pass and ESPHome 2026.11.1 successfully generates the 5B firmware's C++ sources. These checks use synthetic credentials and do not connect to Home Assistant or flash hardware.
+The channel checks cover package sources, board metadata, channel handling, generated entries and ESPHome configuration with synthetic credentials. These source checks do not connect to Home Assistant or flash hardware. A physical firmware test is still required before treating a new upstream base as hardware-verified.

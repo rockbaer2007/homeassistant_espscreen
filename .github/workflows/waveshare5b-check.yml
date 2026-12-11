@@ -24,6 +24,7 @@ jobs:
           python tests/test_waveshare5b_channel.py
           python tests/test_board_catalog.py
           python tests/test_dev_channel.py
+          python tests/test_page_capabilities.py
           python tools/generate_entries.py --check
           python tools/generate_board_shapes.py --check
       - name: Validate the 5B profile with synthetic secrets
