@@ -186,6 +186,15 @@
       ]
     },
     {
+      "key": "waveshare5b",
+      "dpi": 237,
+      "look": "standard",
+      "tier": "full",
+      "boards": [
+        "waveshare5b"
+      ]
+    },
+    {
       "key": "design_254",
       "dpi": 254,
       "look": "standard",
