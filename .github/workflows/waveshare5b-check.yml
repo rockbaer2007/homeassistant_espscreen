@@ -39,3 +39,4 @@ jobs:
           Path('checkout/secrets.yaml').write_text(yaml.safe_dump(values))
           PY
           python -m esphome config checkout/waveshare5b.yaml > /tmp/5b-config-check.txt
+          python -m esphome compile checkout/waveshare5b.yaml --only-generate > /tmp/5b-codegen-check.txt

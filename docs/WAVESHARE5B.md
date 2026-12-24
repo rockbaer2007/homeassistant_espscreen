@@ -5,8 +5,8 @@ The original project provides Tessera's firmware, editor and Screen Manager. Thi
 
 ## Current base
 
-- Screen Manager: **0.4.121-5b.1**, based on upstream dev commit `8a2e7b3873c057ceba5617bf48a237f141c410c1`, including the upstream 0.4.121 release and subsequent development fixes.
-- Firmware: **0.75.0**.
+- Screen Manager: **0.4.129-5b.1**, based on upstream dev commit `0d7595e044fa803603c462dc1a694fcc47805124`, including the upstream 0.4.129 release and subsequent development fixes.
+- Firmware: **0.80.0**.
 - Channel: [`test/waveshare5b-tessera`](https://github.com/rockbaer2007/homeassistant_espscreen/tree/test/waveshare5b-tessera).
 - ESPHome build version: **2026.11.1**, as pinned by upstream.
 
@@ -15,6 +15,8 @@ The 5B keeps its 1024 x 600 display, capacitive touch, 16 MB flash, CH422G backl
 ## Package sources
 
 New 5B installation YAML selects this fork and `test/waveshare5b-tessera`. Its package, external components and fonts all use the same source. Other board types retain their upstream source and channel selection.
+
+The upstream app now separates installation YAML and profile metadata into `core/installation.py` and `firmware/profile_yaml.py`. The fork's 5B source selection and recognition follow those modules. A recognised existing 5B profile keeps its source, secrets, comments and local includes; it is not rewritten as an upstream board.
 
 Existing screen YAML, API keys, Wi-Fi secrets, local overrides and saved editor data are not migrated or replaced by this source update. A 5B profile previously using `refs/pull/421/head` continues to use that old source until explicitly changed. To opt in, back up that profile and change its display package URL to `https://github.com/rockbaer2007/homeassistant_espscreen`, its `ref` to `test/waveshare5b-tessera`, and its `GITHUB_REF` substitution to the same branch. Retain all other values and local includes.
 
