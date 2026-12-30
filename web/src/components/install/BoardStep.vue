@@ -3,7 +3,8 @@
 // behind "I have another screen" every board in one list to search, by brand, size or what is printed on it, with how
 // far each has been tried (model/installer.ts familyTiers). A double click on a board goes on. Under them, "No screen
 // yet?": the recommended screens the Tessera website has a shop link for (screen_manager/app/shops.py, app 0.4.110),
-// with the photo through the app; nothing shows when the website can't be asked.
+// with the photo through the app; nothing shows when the website can't be asked. Above it all, the screens that were
+// begun and not finished, so nobody types the name of one again a few steps on.
 import { computed, onMounted, ref } from "vue";
 import { getJson } from "../../api";
 import { boardTitle } from "../../model/boards";
@@ -11,7 +12,9 @@ import { boardArt, boardFamilies, boardsMatching, familyLead, familyStatus, fami
 import { injectInstaller } from "../../composables/useInstaller";
 import { t } from "../../i18n";
 import DeviceArt from "../DeviceArt.vue";
+import OwnBoard from "../OwnBoard.vue";
 import Icon from "../ui/Icon.vue";
+import UnfinishedCard from "./UnfinishedCard.vue";
 
 const install = injectInstaller();
 const all = computed(() => familyTiers(boardFamilies(install.boardRows)));
@@ -53,6 +56,7 @@ const codes = computed(() => [...new Map(shops.value.filter((shop) => shop.code)
 
 <template>
   <section v-if="!install.browse" class="ob-step pick" data-step="board">
+    <div v-if="install.unfinished.length" class="ob-unfinished" id="unfinished"><UnfinishedCard v-for="entry in install.unfinished" :key="entry.file" :entry="entry" /></div>
     <h1 id="install-title">{{ t("editor.installer.pick_title") }}</h1>
     <p class="ob-lead">{{ t("editor.installer.flow.pick_lead") }}</p>
     <fieldset class="ob-cards" :style="{ '--cards': all.recommended.length }">
@@ -97,10 +101,17 @@ const codes = computed(() => [...new Map(shops.value.filter((shop) => shop.code)
         <input type="radio" name="board" :value="familyLead(family).key" :checked="isChosen(family)" @change="pick(family)" />
         <span class="ob-row-art" aria-hidden="true" :style="{ '--inch': family[0].inch }"><DeviceArt v-bind="boardArt(family[0])" /></span>
         <span class="ob-row-words"><b>{{ boardTitle(family[0]) }}</b><small>{{ listLine(family) }}</small></span>
-        <em v-if="familyStatus(family) !== 'stable'" class="ob-tag" :class="familyStatus(family)">{{ t(`editor.installer.flow.status.${familyStatus(family)}`) }}</em>
+        <em v-if="family[0].own" class="ob-tag own">{{ t("editor.installer.own.tag") }}</em>
+        <em v-else-if="familyStatus(family) !== 'stable'" class="ob-tag" :class="familyStatus(family)">{{ t(`editor.installer.flow.status.${familyStatus(family)}`) }}</em>
         <span class="ob-tick" aria-hidden="true"><Icon name="check" /></span>
       </label>
       <p v-if="!shown.length" class="pick-none">{{ t("editor.installer.none_found", { query: install.query.trim() }) }}</p>
     </fieldset>
+    <!-- One someone added: what its maker says of it, before anything is built. -->
+    <div v-if="install.chosen?.own" class="ob-more-box" id="own-board">
+      <OwnBoard :board="install.chosen.own" />
+      <button type="button" class="btn quiet" id="board-forget" @click="install.forgetBoard(install.form.board)">{{ t("editor.installer.own.forget") }}</button>
+    </div>
+    <button type="button" class="ob-quiet" id="board-add" @click="install.adding = true">{{ t("editor.installer.own.add") }}</button>
   </section>
 </template>

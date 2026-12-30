@@ -208,7 +208,11 @@ class StorePage:
                        'options': [option(o) for o in tile['options']],
                        # Its entity options can be filled from one device (0.26): the inspector offers the devices.
                        **({'from_device': True} if tile.get('from_device') else {}),
+                       # Where on a page it may stand (0.36), where that is not the grid alone.
+                       **({'places': tile['places']} if tile.get('places', ['grid']) != ['grid'] else {}),
                        'example': words(tile.get('example')),
+                       # As the whole page it can take the page over (0.38), where it can.
+                       **({'takeover': True} if tile.get('takeover') else {}),
                        # Places for pictures on the tile (0.10), shown only where the screen has the memory for them.
                        'pictures': tile['pictures']}
                       for tile in manifest['tiles']],

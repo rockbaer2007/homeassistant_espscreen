@@ -750,7 +750,8 @@ class Run:
                 await asyncio.sleep(0.1)
                 await self.call('render_finger', x=x, y=height - 12, down=False)
                 await asyncio.sleep(0.2)
-            await self.page_done(min(2, pages - 1))
+            # Two steps on from page 1. The pages loop as a screen starts (Loop pages), so of two pages that is page 1 again.
+            await self.page_done(2 % pages)
             if any('page dots: dock' in l for l in self.lines[start:]):
                 self.failures.append('dock: a tap on the page dots right after a chevron opened it')
             await self.call('render_page', page=0)
@@ -969,6 +970,15 @@ class Run:
         await self.page_done(0)
         if sensor is not None:
             entity = values[sensor]['entity']
+            # The demo's sensor is on page 1 of most boards; the clock and the weather fill that page of a 2 x 2 grid.
+            ends, last = [], 0
+            for shown in record['layout']['pages']:
+                last += len(shown['tiles'])
+                ends.append(last)
+            its_page = next(i for i, last in enumerate(ends) if sensor < last)
+            if its_page:
+                await self.call('show_page', page=its_page + 1)
+                await self.page_done(its_page)
             end = time.monotonic() + 3  # a state's redraw comes with ui_refresh, 100 ms after it
             while '77' not in (cards := await self.cards()).get(entity, {}).get('value', '') and time.monotonic() < end:
                 await asyncio.sleep(0.2)
@@ -1119,6 +1129,23 @@ class Run:
         await self.offline_swipe(False, 0)
         self.warnings.append('Offline swipes passed with the API client disconnected; active layout survived malformed updates')
         return await self.self_test()
+
+    async def flick_over_card(self, probe, start):
+        """The key's tap opened the plugin's card over the tiles: a quick flick up over it is the card's own
+        (touch_input::covered), no flick over the tiles and, on resistive glass, no way home. The card closes after it."""
+        line = await self.until(lambda l: probe(l, 'card room '), 10, 'the card the key opened', start)
+        x1, y1, x2, y2 = [int(v) for v in line.split('card room ', 1)[1].split('\x1b')[0].split(',')]
+        x, high = (x1 + x2) // 2, y2 - y1
+        self.client.switch_command(self.swipe_switch.key, True)
+        await asyncio.sleep(0.3)
+        start = len(self.lines)
+        await self.finger([(x, y2 - high // 5 - high * 3 // 5 * i // 12) for i in range(13)])
+        await asyncio.sleep(0.5)
+        taken = [l for l in self.lines[start:] if any(t in l for t in ('flick: no tap', 'swipe up: back', 'card destroy'))]
+        if taken:
+            self.failures.append(f'a quick flick over a plugin\'s card was taken from it: {taken}')
+        await self.call('render_close_cards')
+        await asyncio.sleep(0.5)
 
     async def plugin_drags(self, probe):
         """A finger drags an lv_arc and an lv_slider of a plugin from end to end over the first tile, slowly and as a quick
@@ -1440,6 +1467,33 @@ class Run:
         self.warnings.append(f'a key pressed: card and key {of(quiet)} -> {of(pressed)}')
         if of(quiet)[0] != of(pressed)[0] or (of(quiet)[1] == of(pressed)[1]) != bool(self.build.inks):
             self.failures.append(f'a key of a plugin tile pressed: card and key were {of(quiet)}, are {of(pressed)}')
+        await self.flick_over_card(probe, start)
+        # A part a finger drags (plugin API 0.39, ui::takes_drag UP_DOWN): along its way it hears every move and one end, a
+        # tap on it is an end that did not move and no on_tap, and a movement across is handed back at once.
+        pull = (where[0] + wide * 3 // 8, where[1] - high // 2 + 10)
+        async def dragged(points):
+            start = len(self.lines)
+            await self.finger(points, step=0.04)
+            await asyncio.sleep(0.5)
+            said = [l for l in self.lines[start:] if probe(l, 'tile=0 drag')]
+            return [re.search(r'drag (\w+) by=(-?\d+),(-?\d+) moved=(\d)', l).groups() for l in said], start
+        far = max(40, high // 2)
+        along, _ = await dragged([(pull[0], pull[1] + far * i // 10) for i in range(11)])
+        across, _ = await dragged([(pull[0] - far * i // 10, pull[1]) for i in range(11)])
+        tapped, start = await dragged([pull])
+        # A contact the touch guard refuses, a tap or a drag, is handed back and never an end the plugin acts on.
+        await self.call('render_min_press', ms=5000)
+        short_tap, _ = await dragged([pull])
+        short_drag, _ = await dragged([(pull[0], pull[1] + far * i // 10) for i in range(11)])
+        await self.call('render_min_press', ms=0)
+        self.warnings.append(f'a part dragged: {along}, across {across}, tapped {tapped}, too short {short_tap}, {short_drag}')
+        if [m[0] for m in short_tap] != ['down', 'lost'] or short_drag[0][0] != 'down' or short_drag[-1][0] != 'lost' \
+                or any(m[0] == 'up' for m in short_drag):
+            self.failures.append(f'a refused contact on a dragged part: tap {short_tap}, drag {short_drag}')
+        if [along[0][0], along[-1][0], along[-1][3]] != ['down', 'up', '1'] or not any(m[0] == 'move' for m in along) \
+                or abs(int(along[-1][2]) - far) > 4 or [m[0] for m in across] != ['down', 'lost'] \
+                or [(m[0], m[3]) for m in tapped] != [('down', '0'), ('up', '0')] or said(start, 'tile=0 tap at'):
+            self.failures.append(f'a part of a plugin tile dragged: {along}, across {across}, tapped {tapped}')
         await self.send({'v': 2, 'op': 'plugin', 'p': 'host_probe', 'm': {'do': 'roll'}})
         await asyncio.sleep(1.4 + 4)   # its reading pause, then a part of its round where a curve differs most from a line
         start = len(self.lines)
@@ -3167,6 +3221,121 @@ class Run:
             self.client.switch_command(home.key, True)
         return 1
 
+    async def vacuum_notices(self, grid):
+        """What a robot asks for (docs/VACUUM.md, "What it asks of you"): the badge and the words on its tile (one cell,
+        and the map where a page has room), the key in its card's bar, the list, and its second tap before a part's count
+        starts again. The robots are made up (fake_robot.py), read by the app's own rules: one on a plain charger, one with
+        a dock that asks for everything, one that is stuck, and one that cleans on."""
+        import fake_robot
+        import i18n
+        import vacuum_notices
+        from core import state_message
+        calls = []
+        self.client.subscribe_service_calls(calls.append)
+        ROBOT = 'vacuum.robot'
+        region = dict(keepalive=120, clock_24h=True, numbers='point', group_min=1, percent_space=False)
+        others = {'light.lamp': {'state': 'on', 'attributes': {'friendly_name': 'Lamp', 'brightness': 180, 'supported_color_modes': ['brightness'], 'color_mode': 'brightness'}},
+                  'light.hall': {'state': 'off', 'attributes': {'friendly_name': 'Hall', 'supported_color_modes': ['brightness']}}}
+        legacy = [dict(entity=ROBOT, name='Robot', options={}, slot=0)]
+        legacy += [dict(entity=entity, name=value['attributes']['friendly_name'], options={}, slot=n) for n, (entity, value) in enumerate(others.items(), 1)]
+        large = grid.columns >= 2 and grid.rows >= 2
+        if large:
+            legacy.append(dict(entity=ROBOT, name='Robot', options={'size': 'square', 'controls': 'map'}, slot=grid.slots))
+        record = send_layout.migrate_legacy(dict(title='Home', tiles=legacy, pages=2 if large else 1), grid)
+        tiles = send_layout.compile_tiles(record['layout'], grid)
+        bars = [[{'k': 'clock'}] for _ in record['layout']['pages']]
+        rooms = [['kitchen', 'Kitchen', 'F0B7C', 0], ['living_room', 'Living room', 'F04B9', 0]]
+
+        async def show(home, room=None, language='en', **card):
+            entries, states = home
+            fan = states[ROBOT]['attributes']['fan_speed_list']
+            token = i18n.SCREEN.set({**(i18n.SCREEN.get() or {}), 'language': language})
+            try:
+                block = vacuum_notices.payload(ROBOT, entries, states, room=room)
+            finally:
+                i18n.SCREEN.reset(token)
+            extra = {'bat': 64, 'fan': {'o': fan, 'l': [value.capitalize() for value in fan]}, 'vc': {'rooms': rooms, **card}, **({'nt': block} if block else {})}
+            await self.sender.synchronize(self.inbox.object_id, record, region,
+                                          [state_message(i, tile, {**states, **others}, extra if tile['entity'] == ROBOT else {}) for i, tile in enumerate(tiles)], bars)
+            await asyncio.sleep(0.8)
+            return block
+
+        async def twice(x):
+            """Starting a part's count again takes two taps: the key is found from the bottom of the list up."""
+            pressed = lambda: [call.data['entity_id'] for call in calls if call.service == 'button.press']
+            before = await self.render('notices-dock-list')
+            width, height = before.size
+            for _ in range(4):  # a list longer than the glass: its maintenance is at the end
+                for down, y in ((True, height * 3 // 4), (True, height // 2), (True, height // 4), (False, height // 4)):
+                    await self.call('render_finger', x=width // 2, y=y, down=down)
+                    await asyncio.sleep(0.12)
+                await asyncio.sleep(0.5)
+            before = await self.render('notices-dock-list-end')
+            for y in range(height - 14, height // 4, -14):
+                await self.tap(x - 8, y)
+                after = await self.render('notices-dock-list-asks')
+                if ImageChops.difference(before.convert('RGB'), after.convert('RGB')).getbbox():
+                    break
+            first = pressed()
+            await self.tap(x - 8, y)
+            await asyncio.sleep(0.6)
+            return [f'one tap already pressed {first}'] if first else [] if pressed() else ['the second tap pressed nothing']
+
+        await show(fake_robot.plain())  # the layout stands before its first page is turned
+        await asyncio.sleep(2)
+        faults = []
+        for name, home, more in (('now', fake_robot.plain(), {}), ('dock', fake_robot.docked(), {}), ('long', fake_robot.docked(), {'language': 'de'}),
+                                 ('stuck', fake_robot.plain('error', 'robot_trapped'), {'room': 'Kitchen', 'err': 'Robot trapped'}),
+                                 ('run', fake_robot.plain('cleaning'), {'pg': 45, 'ar': 18}), ('calm', fake_robot.plain(water='off', late=False), {})):
+            block = await show(home, **more)
+            await self.call('render_page', page=0)
+            await self.page_done(0)
+            await self.render(f'notices-{name}-tile')
+            if large:
+                await asyncio.sleep(0.6)
+                await self.call('render_page', page=1)
+                await self.page_done(1)
+                await asyncio.sleep(0.6)
+                await self.render(f'notices-{name}-large')
+                await self.call('render_page', page=0)
+                await self.page_done(0)
+            await asyncio.sleep(0.5)
+            for _ in range(3):  # a glass of ink may still be printing the page when the finger comes
+                await self.hold(*(await self.slots())[ROBOT])
+                await asyncio.sleep(1.8)
+                card = await self.alarm_probe()
+                if card['open'] or card['back']:
+                    break
+            else:
+                raise AssertionError(f'notices: the card of {name} did not open (a board without touch has none)')
+            await self.render(f'notices-{name}-card')
+            if card['faults']:
+                faults.append(f'{name}: {card["faults"]}')
+            if name == 'now':
+                self.client.switch_command(self.dark_switch.key, True)
+                await asyncio.sleep(1.2)
+                await self.render('notices-now-card-dark')
+                self.client.switch_command(self.dark_switch.key, False)
+                await asyncio.sleep(1.2)
+            with Image.open(self.out / f'notices-{name}-card.png') as shot:
+                right = shot.width - card['back'][0]  # its key stands across from Back
+            if block:
+                await self.tap(right, card['back'][1])
+                await asyncio.sleep(1.2)
+                await self.render(f'notices-{name}-list')
+                # A row past the end of the glass is scrolled to: the probe calls its key "mode outside".
+                if fault := (await self.alarm_probe())['faults'].replace('mode outside;', '').strip():
+                    faults.append(f'{name} list: {fault}')
+                if name == 'dock':
+                    faults += await twice(right)
+                await self.tap(*card['back'][:2])
+                await asyncio.sleep(0.9)
+            await self.tap(*card['back'][:2])
+            await asyncio.sleep(0.9)
+        if faults:
+            raise AssertionError('notices: ' + '; '.join(faults))
+        return 1
+
     async def lock_panel(self, grid):
         """The lock (firmware 0.5.0+) the way it is used: a tap locks at once, a locked lock asks for a second tap on its
         tile, the card (hold) has Lock or Unlock and Open door with its own second tap, a jammed lock shows both keys, a
@@ -4512,6 +4681,10 @@ class Run:
         states = {'climate.ducted': unit('Ducted', 393), 'climate.split': unit('Split unit in the living room', 425),
                   'climate.fan_coil': unit('Fan coil', 8, swing=False)}
         states['climate.fan_coil']['attributes'].pop('temperature')
+        # Six fan speeds whose words do not stand whole beside each other: the row is one key that opens them as a list.
+        states['climate.words'] = unit('Airco', 425)
+        states['climate.words']['attributes'].update(fan_modes=['Automatisch', 'Laag', 'Gemiddeld', 'Hoog', 'Mute', 'Turbo'], fan_mode='Laag',
+                                                     swing_modes=['Uit', 'Beide', 'Verticaal', 'Horizontaal'], swing_mode='Uit')
         # A thermostat that keeps a range: the longest line a tile writes ("Heat/Cool · 18 - 22° · Now 21.5°"), which a
         # narrow tile shortens in turn (tile_controls::climate_tile_shorter).
         states['climate.range'] = unit('Range', 386 | 8, swing=False)
@@ -4549,6 +4722,7 @@ class Run:
         await asyncio.sleep(1.0)
         await self.render('climate-tiles')
         for name, entity, dark in (('climate-card-no-swing', 'climate.ducted', True), ('climate-card-swing', 'climate.split', False),
+                                   ('climate-card-words', 'climate.words', False),
                                    ('climate-card-no-setpoint', 'climate.fan_coil', True)):
             spots = await self.slots()
             if entity not in spots:
@@ -6785,6 +6959,8 @@ class Run:
             return 1, await self.scenes_panel(grid)
         if self.only == 'vacuum':
             return 1, await self.vacuum_panel(grid)
+        if self.only == 'notices':
+            return 1, await self.vacuum_notices(grid)
         if self.only == 'vacuumtile':
             return 1, await self.vacuum_tiles(grid)
         if self.only == 'bars':
@@ -6915,7 +7091,7 @@ def main():
     parser.add_argument('--out', type=Path, default=REPO / '.esphome' / 'render' / 'out')
     parser.add_argument('--work', type=Path, help='where the host builds go (default: .esphome/render/build)')
     parser.add_argument('--camera', default='960x540', help='the camera picture of the camera alert, WxH')
-    parser.add_argument('--only', choices=['alertlife', 'owner', 'cover', 'scenes', 'marquee', 'alarm', 'lock', 'automation', 'remote', 'bedside', 'clockseconds', 'media', 'mediatiles', 'saver', 'humidifier', 'waterheater', 'climate', 'weather', 'calendar', 'emoji', 'todo', 'press', 'clock', 'text', 'bars', 'dock', 'pager', 'vacuum', 'vacuumtile', 'doorbell', 'zoom', 'cameracontrols', 'standby', 'paper', 'settings'], help='after the demo layout arrives, run only this stage')
+    parser.add_argument('--only', choices=['alertlife', 'owner', 'cover', 'scenes', 'marquee', 'alarm', 'lock', 'automation', 'remote', 'bedside', 'clockseconds', 'media', 'mediatiles', 'saver', 'humidifier', 'waterheater', 'climate', 'weather', 'calendar', 'emoji', 'todo', 'press', 'clock', 'text', 'bars', 'dock', 'pager', 'vacuum', 'vacuumtile', 'notices', 'doorbell', 'zoom', 'cameracontrols', 'standby', 'paper', 'settings'], help='after the demo layout arrives, run only this stage')
     parser.add_argument('--plugin', type=Path, help='a plugin folder (docs/PLUGINS.md) to build into the variants, then run the plugin '
                         'round alone: tests/fixtures/plugins/host_probe proves the plugin host on the real firmware')
     parser.add_argument('--grid', help='another grid than the board\'s own, COLUMNSxROWS (2x4), as New screen builds a screen '

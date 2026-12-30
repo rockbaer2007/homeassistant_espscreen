@@ -45,6 +45,18 @@ STORE_MAX_TILES = 1024
 # its hello (firmware module sections, the full tier only).
 STORE_MAX_SECTIONS = 16
 SECTIONS_FEATURE = 'sections'
+# A screen that also draws a page's console and widget column (docs/PAGES.md "The console and the widget column").
+PLACES_FEATURE = 'places'
+# A screen on which a plugin's tile over the whole page can take the page over (docs/PLUGINS.md "Takeover").
+TAKEOVER_FEATURE = 'takeover'
+
+
+def sections_drawn(features):
+    """What a screen with these features draws of a page's sections: 0 nothing, 1 the titled blocks, 2 the console and
+    the widget column too."""
+    return 0 if SECTIONS_FEATURE not in features else 2 if PLACES_FEATURE in features else 1
+
+
 STORE_MAX_BAR_ITEMS = 16
 
 

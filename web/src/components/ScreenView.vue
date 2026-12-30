@@ -5,6 +5,8 @@
 import { useEventListener, useFileDialog } from "@vueuse/core";
 import { computed, provide, ref, watch } from "vue";
 import { t } from "../i18n";
+import { stepResult } from "../model/board-steps";
+import type { BoardStep } from "../types";
 import { needsUpdate, restarting, restartingText, sendingText } from "../model/screen-status";
 import { isEditableTarget } from "../composables/isEditableTarget";
 import { useConfirm } from "../composables/useConfirm";
@@ -39,6 +41,7 @@ import { removeTile } from "../editor/tiles";
 import { copiedTiles, copyChosen, cutChosen, pasteCopied, removeTiles, selectPage } from "../editor/clipboard";
 import { useDocumentStore } from "../stores/document";
 import { useInspectorStore } from "../stores/inspector";
+import { copyLayoutFrom, exportLayout, importLayout } from "../editor/layout-files";
 
 const ui = useUiStore();
 // The Preview is the firmware under a finger: only a browser that runs it has one.
@@ -79,6 +82,10 @@ function closeMenu() { ui.menuOpen = false; }
 // The board's own steps (docs/BOARD_STEPS.md): each in the menu, done or not, and the one that is open in its window.
 // The window keeps its step while it is open, so one that turns done under it shows its last page.
 const boardSteps = computed(() => (screen.value.steps || []).filter((step) => STEP_KINDS[step.kind]));
+function stepHint(step: BoardStep) {
+  const result = stepResult(step);
+  return typeof result === "string" ? result : t(result ? "editor.steps.is_done" : "editor.steps.not_done");
+}
 const stepOpen = ref(false), stepShown = ref<string | null>(null);
 const stepInWindow = computed(() => boardSteps.value.find((step) => step.id === stepShown.value) || null);
 function openStep(id: string) { stepShown.value = id; stepOpen.value = true; }
@@ -99,7 +106,7 @@ const { confirm, prompt, question } = useConfirm();
 async function copyFrom(id: string) {
   closeMenu();
   if (doc.dirty && !(await confirm(t("editor.screen_view.confirm.copy"), { confirm: t("editor.confirm.replace_layout"), danger: true }))) return;
-  doc.copyLayoutFrom(id);
+  copyLayoutFrom(id);
 }
 // Import: the browser's file chooser for a layout file, the same file again as often as it is chosen.
 const chooser = useFileDialog({ accept: "application/json,.json", multiple: false, reset: true });
@@ -107,7 +114,7 @@ chooser.onChange(async (files) => {
   const file = files?.[0];
   if (!file) return;
   if (doc.dirty && !(await confirm(t("editor.screen_view.confirm.import"), { confirm: t("editor.confirm.replace_layout"), danger: true }))) return;
-  doc.importLayout(await file.text());
+  importLayout(await file.text());
 });
 function pickFile() { closeMenu(); chooser.open(); }
 // The phone's menu (app 0.4.40) holds what the toolbar and the tabs hold on a wider page.
@@ -254,13 +261,13 @@ useEventListener(document, "keydown", onKey);
           :hint="others.length ? t('editor.screen_view.menu.copy_screens', others.length) : t('editor.screen_view.menu.copy_none')">
           <UiMenuItem v-for="other in others" :key="other.id" icon="monitor-dashboard" :hint="t('editor.screen_view.menu.copy_tiles', other.layout.tiles.length)" @select="copyFrom(other.id)">{{ other.name }}</UiMenuItem>
         </UiMenuSub>
-        <UiMenuItem id="export-layout" icon="tray-arrow-down" hint="JSON" @select="doc.exportLayout()">{{ t("editor.screen_view.menu.export") }}</UiMenuItem>
+        <UiMenuItem id="export-layout" icon="tray-arrow-down" hint="JSON" @select="exportLayout()">{{ t("editor.screen_view.menu.export") }}</UiMenuItem>
         <UiMenuItem id="import-layout" icon="tray-arrow-up" hint="JSON" @select="pickFile">{{ t("editor.screen_view.menu.import") }}</UiMenuItem>
         <UiMenuSeparator />
         <UiMenuLabel>{{ t("editor.screen_view.menu.group_advanced") }}</UiMenuLabel>
         <UiMenuItem id="open-override" icon="code-braces" :disabled="!screen.update?.profile" :title="screen.update?.profile ? '' : t('editor.screen_view.menu.override_none')" @select="openOverride">{{ t("editor.screen_view.menu.override") }}</UiMenuItem>
         <UiMenuItem icon="flash" @select="ui.go('#firmware')">{{ t("editor.nav.firmware") }}</UiMenuItem>
-        <UiMenuItem v-for="step in boardSteps" :key="step.id" :id="`board-step-${step.id}`" icon="chip" :hint="step.found || t('editor.steps.not_done')" @select="openStep(step.id)">{{ t(`editor.steps.${step.id}.menu`) }}</UiMenuItem>
+        <UiMenuItem v-for="step in boardSteps" :key="step.id" :id="`board-step-${step.id}`" icon="chip" :hint="stepHint(step)" @select="openStep(step.id)">{{ t(`editor.steps.${step.id}.menu`) }}</UiMenuItem>
         <template v-if="ui.narrowPhone">
           <UiMenuSeparator />
           <UiMenuItem v-if="ui.phone" icon="monitor-dashboard" @select="ui.setFullEditor(true)">{{ t("editor.phone.full_editor") }}</UiMenuItem>

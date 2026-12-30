@@ -20,6 +20,7 @@ class FirmwareTest(unittest.TestCase):
         allowed = {'icon_centre_lvgl.h',    # large_icon_face
                    'fonts_lvgl.h',          # its declaration
                    'meter_view.cpp',        # meter_card::ring_at asks each face for the glyph (Measure::has)
+                   'plugin_host.cpp',       # Font::ICON_LARGE: ui::badge asks ui::covers first, a plugin's own label is told to
                    'weather_view.cpp', 'weather_card_lvgl.h'}   # the weather alone, held below
         users = {path.name for path in FIRMWARE.iterdir() if path.suffix in ('.h', '.cpp') and 'big_icon_font' in path.read_text()}
         self.assertEqual(users, allowed)
@@ -35,6 +36,22 @@ class FirmwareTest(unittest.TestCase):
     def test_what_no_page_shows_is_always_there(self):
         # A call and a camera's privacy screen come over any page.
         self.assertLessEqual({'phone', 'eye-off'}, set(tile_icons.BIG_GLYPHS))
+
+
+class FlashChoiceTest(unittest.TestCase):
+    def test_a_board_with_two_sizes_of_flash_picks_its_icons_by_size(self):
+        # GitHub #618: with every icon large the Waveshare 4.3 does not fit the update slot of its 8 MB version.
+        sys.path.insert(0, str(ROOT / 'tools'))
+        import profiles
+        self.assertEqual(profiles.smallest_flash('waveshare43'), '8MB')
+        self.assertEqual(profiles.smallest_flash('guition'), '')
+        for board in profiles.BOARDS:
+            sizes = (profiles.CATALOG[board].get('choices') or {}).get('FLASH_SIZE') or []
+            text = profiles.BOARDS[board].read_text()
+            if sizes:
+                self.assertIn('large-icons-${FLASH_SIZE}.yaml', text, board)
+            for size in sizes:
+                self.assertTrue((ROOT / f'packages/features/large-icons-{size}.yaml').exists(), (board, size))
 
 
 if __name__ == '__main__':

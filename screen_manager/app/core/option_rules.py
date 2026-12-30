@@ -72,7 +72,7 @@ def map_entities(value, own):
     return list(value)
 
 
-def plugin_tile_options(options):
+def plugin_tile_options(options, pages=FIRMWARE_MAX_PAGES):
     """A plugin's tile (docs/PLUGINS.md): its plugin decides what it shows; here only the shape of what it keeps."""
     if not isinstance(options, dict) or set(options) - PLUGIN_TILE_OPTIONS:
         raise ValueError(t('addon.errors.layout.unknown_settings'))
@@ -85,8 +85,20 @@ def plugin_tile_options(options):
         refuse('size')
     if 'tap' in options and options['tap'] not in ('auto', 'none'):
         refuse('tap')
+    if 'takeover' in options and not isinstance(options['takeover'], bool):
+        refuse('takeover')
     check_look(options)
-    return deepcopy(options)
+    kept = deepcopy(options)
+    # Over the whole page a tile whose plugin can takes the page over (docs/PLUGINS.md "Takeover", plugins/data.py), unless
+    # it says no: only that no is kept, and a smaller tile keeps no word of it.
+    if kept.get('takeover') is not False or kept.get('size') != 'full':
+        kept.pop('takeover', None)
+    # A tap and a hold of someone's choice (docs/BUTTON.md), as on any tile; the plugin has no say in them.
+    if 'button' in kept:
+        kept['button'] = button_tile.validate_tile(kept['button'], pages, False)
+        if 'tap' in kept['button']:
+            kept.pop('tap', None)
+    return kept
 
 
 class TileOptions:
@@ -151,10 +163,16 @@ class TileOptions:
 
     def button(self):
         """A button (docs/BUTTON.md) keeps what its tap and hold do, and shows an icon, a name or a second line: at least
-        one. Every other tile has no such option."""
+        one. Every other tile may have a tap and a hold of someone's choice in the same option, but for a Go to page tile,
+        which is its page, the bedside clock and its keys. A tap chosen there is the tile's tap: no other stays."""
         if self.entity != button_tile.ENTITY:
-            if 'button' in self.options:
+            if 'button' not in self.options:
+                return
+            if page_target(self.entity) or self.entity == NIGHTSTAND or is_key(self.tile):
                 raise ValueError(t('addon.errors.layout.unknown_settings'))
+            self.options['button'] = button_tile.validate_tile(self.options['button'], self.pages, self.domain != 'screen')
+            if 'tap' in self.options['button']:
+                self.leave_out('tap', 'action')
             return
         self.options['button'] = button_tile.validate(self.options.get('button'), self.pages)
         icon, line = self.options.get('icon'), str(self.options.get('sub') or '')

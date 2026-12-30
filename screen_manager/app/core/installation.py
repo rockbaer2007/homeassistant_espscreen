@@ -4,6 +4,7 @@ import json
 import re
 import secrets
 
+import board_file
 import chip_revision
 from i18n import t
 from core.release import ref, REF, REPO, WAVESHARE5B_REPO, WAVESHARE5B_REF
@@ -15,8 +16,10 @@ __all__ = ('hotspot_name', 'installation_yaml', 'old_hotspot_name')
 def hotspot_name(friendly):
     """The Wi-Fi fallback hotspot's network name (app 0.4.63): "Tessera" and the screen's name as Tessera shows it, so ten
     screens that lost a changed network each say which one they are. A network name holds at most 32 bytes (ESPHome counts
-    characters, the radio bytes), so a long name is cut after a whole word, or a whole character when one word is that long."""
-    full = f'Tessera {" ".join(friendly.split())}'
+    characters, the radio bytes), so a long name is cut after a whole word, or a whole character when one word is that long.
+    A screen someone named "Tessera attic" says Tessera already."""
+    own = ' '.join(friendly.split())
+    full = own if re.match(r'tessera\b', own, re.IGNORECASE) else f'Tessera {own}'
     name = full
     while len(name.encode('utf-8')) > 32:
         name = name[:-1]
@@ -36,7 +39,9 @@ def quote(text):
 
 def installation_yaml(data):
     board, name, friendly = data.get('board'), data.get('name'), data.get('friendly_name')
-    if board not in BOARD_KEYS or not isinstance(name, str) or not re.fullmatch(r'[a-z][a-z0-9-]{0,29}', name):
+    # A board someone added (docs/OWN_BOARDS.md) builds from the shared entry and its own file beside this YAML.
+    added = 'own' in SHAPES.get(board, {}) if isinstance(board, str) else False
+    if (board not in BOARD_KEYS and not added) or not isinstance(name, str) or not re.fullmatch(r'[a-z][a-z0-9-]{0,29}', name):
         raise ValueError(t('addon.errors.firmware.board_and_name'))
     if not isinstance(friendly, str) or not friendly.strip() or len(friendly) > 60:
         raise ValueError(t('addon.errors.firmware.friendly_name'))
@@ -54,8 +59,10 @@ def installation_yaml(data):
     # runs in another channel.
     package_ref = WAVESHARE5B_REF if board == 'waveshare5b' else ref()
     package_repo = WAVESHARE5B_REPO if board == 'waveshare5b' else REPO
-    if package_ref != REF:
+    if package_ref != REF or added:
         own['GITHUB_REF'] = package_ref
+    if added:
+        own['BOARD_ID'] = board   # over the maker's own word, so it never reads as a board of Tessera's
     own_lines = ''.join(f'  {key}: {quote(value)}\n' for key, value in own.items())
     # An OTA password, not yet `ota: encryption:` with the api key: ESPHome before 2026.9 refuses that, and the owner's
     # ESPHome Device Builder may still be older (docs/RELEASING.md, "ESPHome versions").
@@ -65,6 +72,7 @@ def installation_yaml(data):
     # gets the wide one after an update (docs/FLASH_LAYOUT.md). It has to stand here, in the screen's own YAML: ESPHome's
     # default for it would win over a line in a package.
     table_access = '    allow_partition_access: true\n' if shape.get('wide_slots') else ''
+    entry, board_line = (board_file.ENTRY, f'  board: !include {name}.board.yaml\n') if added else (f'packages/{board}.yaml', '')
     # Swipe between pages is on for a screen set up here: the line is the screen's start value until it stores a choice
     # of its own (packages/core.yaml, SWIPE_PAGES_DEFAULT). A profile written before has no line and keeps the core's off,
     # so an update never turns swiping on for a screen that is out there.
@@ -84,9 +92,9 @@ packages:
   display:
     url: {package_repo}
     ref: {package_ref}
-    files: [packages/{board}.yaml]
+    files: [{entry}]
     refresh: 0s
-  local_overrides: !include {name}.local.yaml
+{board_line}  local_overrides: !include {name}.local.yaml
 
 api:
   encryption:

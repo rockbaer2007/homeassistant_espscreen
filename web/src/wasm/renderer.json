@@ -1,5 +1,5 @@
 {
-  "firmware": "0.80.0",
+  "firmware": "0.85.0",
   "profiles": [
     {
       "key": "crowpanel101",
@@ -78,6 +78,7 @@
       "boards": [
         "jc3248w535",
         "waveshare35",
+        "wt32sc01",
         "wt32sc01plus"
       ]
     },
@@ -164,7 +165,8 @@
       "look": "standard",
       "tier": "full",
       "boards": [
-        "jc4880p443"
+        "jc4880p443",
+        "wavesharep443"
       ]
     },
     {
@@ -183,15 +185,6 @@
       "tier": "full",
       "boards": [
         "reterminalsticky"
-      ]
-    },
-    {
-      "key": "waveshare5b",
-      "dpi": 237,
-      "look": "standard",
-      "tier": "full",
-      "boards": [
-        "waveshare5b"
       ]
     },
     {
@@ -220,7 +213,7 @@
       ]
     }
   ],
-  "plugin_abi": "5600d530cbe4ab0e",
+  "plugin_abi": "ad295c78fb9edc1c",
   "most": {
     "pages": 24,
     "tiles": 256

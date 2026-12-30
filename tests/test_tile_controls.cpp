@@ -517,6 +517,21 @@ int main() {
       ++compared;
     }
   assert(compared == 1020);  // 22 domains x 5 choices x 5 states x 2 gestures, less the 80 new short toggles
+  // A robot: a tap starts it, and sends it home while it works; holding opens its card, and so does a tap on one that
+  // can do neither (compared above, without a feature).
+  {
+    const uint32_t all = feature::VACUUM_START | feature::VACUUM_STOP | feature::VACUUM_PAUSE | feature::VACUUM_RETURN;
+    auto told = [&](const char *state, uint32_t can) { return tap_route(make("vacuum.x", state, can), false).service; };
+    for (const char *still : {"docked", "idle", "paused", "error", "returning"}) assert(told(still, all) == "vacuum.start");
+    for (const char *busy : {"cleaning", "starting"}) assert(told(busy, all) == "vacuum.return_to_base");
+    assert(told("cleaning", feature::VACUUM_START | feature::VACUUM_STOP) == "vacuum.stop");
+    assert(told("cleaning", feature::VACUUM_START | feature::VACUUM_PAUSE) == "vacuum.pause");
+    assert(told("docked", feature::VACUUM_TURN_ON) == "vacuum.turn_on");
+    assert(tap_route(make("vacuum.x", "docked", all), true).route == TapRoute::CARD);
+    Tile card = make("vacuum.x", "docked", all);
+    card.tap = "detail";
+    assert(tap_route(card, false).route == TapRoute::CARD);
+  }
   // The example of issue #7: a short tap on a cover set to On / off sends cover.toggle; holding opens its card.
   Tile issue7 = make("cover.curtain", "open", feature::COVER_OPEN | feature::COVER_CLOSE | feature::COVER_STOP);
   issue7.tap = "toggle";
@@ -593,6 +608,19 @@ int main() {
     Tile idle_off = make("automation.a", "off"); idle_off.tap = "run"; idle_off.running = true;
     assert(idle_off.active());
     idle_off.running = false; assert(!idle_off.active());
+  }
+  // A to-do list opens on a tap wherever it stands (docs/TODO.md): in the widget column no card of its own hears the
+  // finger, so the route says it. A list has no other action, so neither a tap option nor an action changes that.
+  for (const char *tap : {"auto", "detail", "toggle", "action", "navigate"}) {
+    Tile list = make("todo.shopping", "3");
+    list.tap = tap;
+    if (list.tap == "action") list.edit_extra().action = "todo.add_item";
+    assert(tap_route(list, false).route == TapRoute::CARD && tap_route(list, true).route == TapRoute::CARD);
+  }
+  {
+    Tile list = make("todo.shopping", "3");
+    list.tap = "none";
+    assert(tap_route(list, false).route == TapRoute::NONE);
   }
   // A remote (firmware 0.22.0, GitHub #117): a tap opens its card, as Home Assistant's tile card opens its dialog; the
   // tap option "toggle" switches it. Amber while on, grey while off (state_color.ts: --state-active-color).
