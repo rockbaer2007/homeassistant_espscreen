@@ -1,12 +1,12 @@
 {
  "firmware": {
   "full": {
-   "binary": "assets/firmware_preview-BDd16CO6.bin",
-   "script": "assets/firmware_preview-script-CVsHoNUS.bin"
+   "binary": "assets/firmware_preview-BjPDbPvv.bin",
+   "script": "assets/firmware_preview-script-BmuZ0ksj.bin"
   },
   "lite": {
-   "binary": "assets/firmware_preview_lite-CKLktWcl.bin",
-   "script": "assets/firmware_preview_lite-script-BG9ba2tD.bin"
+   "binary": "assets/firmware_preview_lite-DtGc1UaF.bin",
+   "script": "assets/firmware_preview_lite-script-CMEuIy1w.bin"
   }
  },
  "fonts": {
@@ -29,7 +29,6 @@
   "jc4880p443": "assets/fonts-jc4880p443-besmIO_q.bin",
   "waveshare43c": "assets/fonts-waveshare43c-CaZC29rJ.bin",
   "reterminalsticky": "assets/fonts-reterminalsticky-dW0ySioX.bin",
-  "waveshare5b": "assets/fonts-waveshare5b-Tzyh6mSS.bin",
   "design_254": "assets/fonts-design_254-CC6mTpLr.bin",
   "wavesharep4": "assets/fonts-wavesharep4-DDGp5Rh6.bin",
   "tab5": "assets/fonts-tab5-B9J-JqcQ.bin"
@@ -112,10 +111,6 @@
    "tier": "full"
   },
   {
-   "key": "waveshare5b",
-   "tier": "full"
-  },
-  {
    "key": "design_254",
    "tier": "full"
   },
@@ -128,5 +123,5 @@
    "tier": "full"
   }
  ],
- "plugin_abi": "ad295c78fb9edc1c"
+ "plugin_abi": "4ad5e315a64df027"
 }
