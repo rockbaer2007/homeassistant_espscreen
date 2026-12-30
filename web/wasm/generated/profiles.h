@@ -80,6 +80,10 @@ namespace profile_reterminalsticky {
 #include "reterminalsticky/ui.h"
 static FirmwareUi setup(lv_obj_t *root) { setup_firmware_ui(root); return {lbl_room, lbl_time, page_prev, page_next, page_number, bind_firmware_ui, setup_firmware_cells}; }
 }
+namespace profile_waveshare5b {
+#include "waveshare5b/ui.h"
+static FirmwareUi setup(lv_obj_t *root) { setup_firmware_ui(root); return {lbl_room, lbl_time, page_prev, page_next, page_number, bind_firmware_ui, setup_firmware_cells}; }
+}
 namespace profile_design_254 {
 #include "design_254/ui.h"
 static FirmwareUi setup(lv_obj_t *root) { setup_firmware_ui(root); return {lbl_room, lbl_time, page_prev, page_next, page_number, bind_firmware_ui, setup_firmware_cells}; }
@@ -112,6 +116,7 @@ static const FirmwareProfile firmware_profiles[] = {
 {"jc4880p443", "standard", 217, profile_jc4880p443::font_pack_size, profile_jc4880p443::take_fonts, profile_jc4880p443::setup},
 {"waveshare43c", "standard", 217, profile_waveshare43c::font_pack_size, profile_waveshare43c::take_fonts, profile_waveshare43c::setup},
 {"reterminalsticky", "standard", 235, profile_reterminalsticky::font_pack_size, profile_reterminalsticky::take_fonts, profile_reterminalsticky::setup},
+{"waveshare5b", "standard", 237, profile_waveshare5b::font_pack_size, profile_waveshare5b::take_fonts, profile_waveshare5b::setup},
 {"design_254", "standard", 254, profile_design_254::font_pack_size, profile_design_254::take_fonts, profile_design_254::setup},
 {"wavesharep4", "standard", 255, profile_wavesharep4::font_pack_size, profile_wavesharep4::take_fonts, profile_wavesharep4::setup},
 {"tab5", "standard", 294, profile_tab5::font_pack_size, profile_tab5::take_fonts, profile_tab5::setup},
