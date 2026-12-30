@@ -26,4 +26,4 @@ Updating Screen Manager does not itself flash a physical display. Local/source a
 
 ## Source update checks
 
-The channel checks cover package sources, board metadata, channel handling, generated entries and ESPHome configuration with synthetic credentials. These source checks do not connect to Home Assistant or flash hardware. A physical firmware test is still required before treating a new upstream base as hardware-verified.
+The channel checks cover package sources, board metadata, channel handling, generated entries and ESPHome configuration with synthetic credentials. The editor tests also check the committed firmware preview, including 5B geometry in both orientations. These source checks do not connect to Home Assistant or flash hardware. A physical firmware test is still required before treating a new upstream base as hardware-verified.

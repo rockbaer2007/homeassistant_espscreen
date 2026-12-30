@@ -42,3 +42,14 @@ jobs:
           PY
           python -m esphome config checkout/waveshare5b.yaml > /tmp/5b-config-check.txt
           python -m esphome compile checkout/waveshare5b.yaml --only-generate > /tmp/5b-codegen-check.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Check the editor with the committed firmware preview
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm test -- --maxWorkers=4
+          npm run check
