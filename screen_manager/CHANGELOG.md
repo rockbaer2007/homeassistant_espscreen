@@ -18,6 +18,12 @@
 - **A plugin can open a camera.** It opens in Tessera's own full view, live where your screen streams, and only a camera you chose for the plugin's tile (plugin API 0.40). Update your screens to get this.
 - **Fill from a device takes along what belongs to it.** For a plugin's tile that reads several sensors of one device, choosing a printer now also fills in the spools of the filament changer that hangs under it.
 
+## 0.4.137-5b.1 (firmware 0.85.0, Waveshare 5B test channel)
+
+- Merge upstream stable Tessera 0.4.137 through `8b93c116e`, preserving the 5B profile, 1024 x 600 glass, CH422G backlight, standby handling and protected alert behaviour.
+- Preserve the fork source for new and existing 5B profiles while retaining upstream support for user-added boards. Existing YAML, secrets, saved layouts and settings are not rewritten by this source update.
+- Regenerate the board catalogue, board kit and firmware preview for the updated source. Source checks do not replace a physical 5B firmware test. Updating the app does not flash a display.
+
 ## 0.4.137 (firmware 0.85.0)
 - **The tiles of plugins keep their margin.** On the 2.8-inch screens (the CYD) and the 4-inch Hosyond their words and drawings stood only a few pixels from the top and the foot of a tile, and twice as far from its sides. That goes for every plugin you already have. On a tile of one row the margin at the top and the foot is a little smaller, so three lines of words still fit. A plugin's tile has slightly less height on these screens, so one that is full to the edge may leave a line out. Update your screens to get this.
 - **A plugin's words read well after a change between light and dark.** A tile of a plugin could keep dark words on a dark card until its page was drawn again. Update your screens to get this.
