@@ -45,6 +45,11 @@ jobs:
           PY
           python -m esphome config checkout/waveshare5b.yaml > /tmp/5b-config-check.txt
           python -m esphome compile checkout/waveshare5b.yaml --only-generate > /tmp/5b-codegen-check.txt
+  editor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
