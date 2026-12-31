@@ -14,6 +14,15 @@ The 5B keeps its 1024 x 600 display, capacitive touch, 16 MB flash, CH422G backl
 
 Upstream 0.4.140 and the current development branch still list only the different 800 x 480 Waveshare 5-inch model. The 5B contribution, [pull request 421](https://github.com/MaxGramser/homeassistant_espscreen/pull/421), remains open. Continue using this fork for the 5B.
 
+## Changes since 0.4.138
+
+- The new Dock shows page icons and names. On a lit screen larger than four inches it can stay visible below the tiles; it remains optional. Page buttons, Dock or no bottom navigation share one setting.
+- Pages receive an icon from their name or contents, which can be changed in the editor. The Dock's active-page mark follows swipes, automatic page changes and automations correctly in 0.4.140.
+- The editor groups settings into clearer cards and fixes quick preview clicks and switching to another screen from a settings section.
+- Community Boards have their own tab beside Plugins. This does not turn the fork's 5B profile into an officially tested upstream board.
+- The console reacts immediately to media, light and vacuum controls, and short animations follow the panel's refresh pace more evenly.
+- Optional quick-start editions with voice assistant and tap sound are available for Guition 10.1 and reTerminal D1001; this is not a prebuilt 5B edition.
+
 ## Package sources
 
 New 5B installation YAML selects this fork and `test/waveshare5b-tessera`. Its package, external components and fonts all use the same source. Other board types retain their upstream source and channel selection.
