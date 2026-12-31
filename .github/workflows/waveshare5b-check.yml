@@ -27,6 +27,9 @@ jobs:
           python -m unittest discover -s tests -p test_page_capabilities.py
           python tests/test_compat_0431.py
           python tests/test_own_boards.py
+          python tests/test_community_boards.py
+          python tests/test_page_icon.py
+          python tests/test_dock_band.py
           python tools/generate_entries.py --check
           python tools/generate_board_shapes.py --check
           python tools/generate_board_kit.py --check

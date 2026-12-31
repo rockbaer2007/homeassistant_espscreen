@@ -5,14 +5,14 @@ The original project provides Tessera's firmware, editor and Screen Manager. Thi
 
 ## Current base
 
-- Screen Manager: **0.4.138-5b.1**, based on upstream stable `main` commit `81ed69940` and the upstream 0.4.138 release.
-- Firmware: **0.86.0**.
+- Screen Manager: **0.4.140-5b.1**, based on upstream stable `main` commit `240874417` and the upstream 0.4.140 release.
+- Firmware: **0.88.0**.
 - Channel: [`test/waveshare5b-tessera`](https://github.com/rockbaer2007/homeassistant_espscreen/tree/test/waveshare5b-tessera).
 - ESPHome build version: **2026.11.1**, as pinned by upstream.
 
 The 5B keeps its 1024 x 600 display, capacitive touch, 16 MB flash, CH422G backlight handling, zero-brightness standby, protected alert behaviour and 50% LVGL buffer. It remains a test profile, not an upstream-supported board.
 
-Upstream 0.4.138 and the current development branch still list only the different 800 x 480 Waveshare 5-inch model. The 5B contribution, [pull request 421](https://github.com/MaxGramser/homeassistant_espscreen/pull/421), remains open. Continue using this fork for the 5B.
+Upstream 0.4.140 and the current development branch still list only the different 800 x 480 Waveshare 5-inch model. The 5B contribution, [pull request 421](https://github.com/MaxGramser/homeassistant_espscreen/pull/421), remains open. Continue using this fork for the 5B.
 
 ## Package sources
 
@@ -26,4 +26,4 @@ Updating Screen Manager does not itself flash a physical display. Local/source a
 
 ## Source update checks
 
-The channel checks cover package sources, board metadata, channel handling, generated entries and ESPHome configuration with synthetic credentials. The editor tests also check the committed firmware preview, including 5B geometry in both orientations. These source checks do not connect to Home Assistant or flash hardware. A physical firmware test is still required before treating a new upstream base as hardware-verified.
+The channel checks cover package sources, board metadata, channel handling, Community Boards, page icons, Dock layout, generated entries and ESPHome configuration with synthetic credentials. The editor tests also check the committed firmware preview, including 5B geometry in both orientations. These source checks do not connect to Home Assistant or flash hardware. A physical firmware test is still required before treating a new upstream base as hardware-verified.
